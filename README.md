@@ -1,4 +1,8 @@
-# O3-DSP
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ArtisticMusician/assets/main/O3-DSP/O3-DSP_logo.png" alt="O3-DSP_logo" />
+</p>
+
+O3-DSP
 
 A dependency-free DSP library for Rust: oscillators, filters, effects, dynamics, envelopes,
 spectral analysis, audio file I/O, and a static signal graph. Everything is written from scratch
