@@ -1,25 +1,41 @@
 pub mod bitcrusher;
 pub mod chorus;
 pub mod chorus_flanger;
+pub mod convolution;
 pub mod delay;
+pub mod formant_shifter;
+pub mod mid_side;
 pub mod phase_shifter;
+pub mod pitch_shifter;
 pub mod reverb_fdn;
 pub mod ring_modulator;
 pub mod saturation;
 pub mod schroeder_reverb;
 pub mod stereo_width;
+pub mod time_stretcher;
 pub mod wavefolder;
+
+mod spectral_envelope;
+mod stft_engine;
 
 pub use bitcrusher::Bitcrusher;
 pub use chorus::Chorus;
 pub use chorus_flanger::ChorusFlanger;
+pub use convolution::{
+    Convolver, ConvolverConfig, ConvolverError, ConvolverKind, ConvolverMode, DirectConvolver,
+    HybridConvolver, ImpulseResponse, PartitionedConvolver, StereoConvolver, TrueStereoConvolver,
+};
 pub use delay::MonoFeedbackDelay;
+pub use formant_shifter::FormantShifter;
+pub use mid_side::{MidSideCodec, MidSideCompressor, MidSideFrame, MidSideProcessor};
 pub use phase_shifter::{Phaser, PhaserModulation};
+pub use pitch_shifter::PitchShifter;
 pub use reverb_fdn::ReverbFdn;
 pub use ring_modulator::{CarrierShape, RingModulator};
 pub use saturation::{Saturation, SaturationMode};
 pub use schroeder_reverb::SchroederReverb;
 pub use stereo_width::StereoWidth;
+pub use time_stretcher::{StretchBlock, TimeStretcher};
 pub use wavefolder::{Wavefolder, WavefolderType};
 
 use crate::synthesis::utils::Processor;
