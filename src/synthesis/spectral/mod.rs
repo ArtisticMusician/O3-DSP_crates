@@ -9,12 +9,16 @@ pub mod additive;
 pub mod analysis;
 pub mod fft;
 pub mod morph;
+pub mod onset_detector;
+pub mod pitch_detector;
 pub mod spectrum;
 
 pub use additive::AdditiveOscillator;
 pub use analysis::SpectralAnalyser;
 pub use fft::{Complex, Fft};
 pub use morph::SpectrumMorph;
+pub use onset_detector::{OnsetDetector, OnsetEvent, OnsetMethod};
+pub use pitch_detector::{PitchEstimate, YinPitchDetector};
 pub use spectrum::{HarmonicSpectrum, MAX_PARTIALS};
 
 /// One sinusoidal component of a frame.

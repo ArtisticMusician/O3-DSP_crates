@@ -1,15 +1,20 @@
+pub mod anti_aliasing;
+pub mod bezier;
 pub mod chain;
+pub mod gain_staging;
+pub mod graph;
 pub mod hermite_interpolator;
 pub mod parameter_smoother;
-pub mod resampler;
 pub mod rand_utils;
+pub mod resampler;
 pub mod stereo;
-pub mod bezier;
+
+pub use anti_aliasing::{poly_blamp, poly_blep, Adaa1, AdaaCurve, StereoOversampler};
+pub use bezier::Bezier;
 pub use chain::{ParallelProcessor, Processor, ProcessorChain};
+pub use gain_staging::{AutoGainCompensator, GainStage};
 pub use hermite_interpolator::HermiteInterpolator;
 pub use parameter_smoother::ParameterSmoother;
+pub use rand_utils::{random_f32, random_f32_range, random_i32, random_range, random_sign};
 pub use resampler::HermiteResampler;
 pub use stereo::StereoStage;
-pub use rand_utils::{random_f32, random_f32_range, random_i32, random_range, random_sign};
-pub use bezier::Bezier;
-pub mod graph;

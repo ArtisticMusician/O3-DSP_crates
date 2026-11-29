@@ -16,6 +16,7 @@ pub mod formant;
 pub mod state_variable;
 pub mod biquad_bank;
 pub mod diode_ladder;
+pub mod dynamic_eq;
 
 pub use allpass::AllpassFilter;
 pub use biquad::{BiquadFilter, BiquadType};
@@ -35,6 +36,7 @@ pub use formant::FormantFilter;
 pub use state_variable::{StateVariableFilter, SvfMode};
 pub use biquad_bank::{BiquadBank, GraphicEq};
 pub use diode_ladder::DiodeLadderFilter;
+pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode, MAX_DYNAMIC_EQ_BANDS};
 
 use crate::synthesis::utils::Processor;
 

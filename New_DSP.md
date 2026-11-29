@@ -111,3 +111,231 @@ No existing implementation, API or behaviour was changed.
   `tests/effects_no_alloc.rs` install a counting allocator and assert zero allocations across
   convolution, the spectral effects, multiband compression, sidechain dynamics and the mid/side
   suite.
+
+---
+
+# Phase 2 – Dynamics, Saturation & Spatial
+
+Modules added without modifying existing implementations. Existing `mod.rs` files received only
+additive `pub mod` and `pub use` declarations.
+
+## Saturation & Clipping
+
+| Module | Path |
+|---|---|
+| Shared zero-allocation polyphase halfband FIR oversampler (1x/2x/4x/8x) | `src/synthesis/effects/oversampler.rs` |
+| Soft / hard clipper with oversampling guidance and dry latency alignment | `src/synthesis/effects/clipper.rs` |
+| Vacuum tube / triode saturator (TriodeWarm, TriodeClassA, PushPull, sag) | `src/synthesis/effects/tube_saturator.rs` |
+| Magnetic tape saturator (hysteresis, pre/de-emphasis, head bump, HF roll-off, wow) | `src/synthesis/effects/tape_saturator.rs` |
+| Physical diode clipper (Shockley Newton-Raphson solver: Si/Ge/LED/Schottky) | `src/synthesis/effects/diode_clipper.rs` |
+| Asymmetric waveshapers (SplitTanh, BiasedSoftClip, EvenHarmonicCubic, VariableKnee) | `src/synthesis/effects/asymmetric_waveshaper.rs` |
+
+## Dynamics & Dynamic EQ
+
+| Module | Path |
+|---|---|
+| Stereo-linked upward compressor with soft knee and noise-floor taper | `src/synthesis/compressors/upward_compressor.rs` |
+| Stereo-linked upward / downward expander with soft knee and range clamp | `src/synthesis/compressors/expander.rs` |
+| Parallel / New York bus compressor and latency-compensated `StereoParallelBlend` | `src/synthesis/compressors/parallel_compressor.rs` |
+| Multi-band stereo Dynamic EQ (TPT SVF bands + frequency-selective detectors) | `src/synthesis/filters/dynamic_eq.rs` |
+
+## Spatial & Stereo Imaging
+
+| Module | Path |
+|---|---|
+| 3-band stereo imager with bass-mono, correlation meter, and mono-safe guard | `src/synthesis/effects/stereo_imager.rs` |
+| Haas precedence-effect delay and 6-tap early-reflection spatializer | `src/synthesis/effects/haas_spatializer.rs` |
+| Structural binaural / HRTF panner (Woodworth ITD, Brown-Duda ILD, pinna cues) | `src/synthesis/effects/binaural_panner.rs` |
+| Allocation-free hot-path verification for all Phase 2 processors | `tests/phase2_no_alloc.rs` |
+
+## Phase 2 Integration
+
+The new public API is reachable through:
+
+- `o3dsp::synthesis::effects::{Oversampler, OversamplingFactor, Clipper, ClipperMode}`
+- `o3dsp::synthesis::effects::{TubeSaturator, TubeTopology, TapeSaturator, TapeSpeed}`
+- `o3dsp::synthesis::effects::{DiodeClipper, DiodeType, DiodeTopology, AsymmetricWaveshaper, AsymmetricCurve}`
+- `o3dsp::synthesis::effects::{StereoImager, HaasSpatializer, HaasSide, BinauralPanner}`
+- `o3dsp::synthesis::compressors::{UpwardCompressor, DetectorMode, Expander, ExpanderMode, ParallelCompressor, StereoParallelBlend, BlendMode}`
+- `o3dsp::synthesis::filters::{DynamicEq, DynamicEqBandKind, DynamicEqMode, MAX_DYNAMIC_EQ_BANDS}`
+
+Additive `mod.rs` edits:
+
+- `src/synthesis/effects/mod.rs`
+- `src/synthesis/compressors/mod.rs`
+- `src/synthesis/filters/mod.rs`
+
+## Phase 2 Design Notes
+
+- `Oversampler` uses cascaded 31-tap 4-term Blackman-Harris windowed halfband FIR stages on fixed
+  stack shift registers (`[f32; 16]` / `[f32; 9]`), achieving > 60 dB Nyquist-image rejection and
+  exact unity DC gain with zero heap allocations. Nonlinear processors (`Clipper`, `TubeSaturator`,
+  `TapeSaturator`, `DiodeClipper`, `AsymmetricWaveshaper`) include a fixed `[f32; 32]` dry
+  latency-alignment ring buffer so `mix` stays phase-coherent under 2x/4x/8x oversampling.
+- `DiodeClipper` solves the Shockley diode resistor-divider equation with a bounded 6-iteration
+  Newton-Raphson solver clamped to the analytical logarithmic upper bound `u_cap`, preventing
+  `exp()` overflow at extreme inputs.
+- `DynamicEq` uses Andrew Simper's trapezoidal (TPT) SVF topology for both audio filtering and
+  per-band sidechain detection, keeping rapid gain modulation smooth and unconditionally stable.
+- `BinauralPanner` smooths azimuth in `(sin, cos)` vector space so panning across the `±180°` rear
+  boundary is click-free.
+- All Phase 2 parameter setters sanitize `NaN` / `±Inf` inputs before clamping so non-finite inputs
+  cannot latch internal state.
+
+## Phase 2 Verification
+
+- `cargo test`: 553 library tests passed, 7 convolution no-alloc tests passed, 6 effects no-alloc
+  tests passed, 5 existing no-alloc tests passed, 3 Phase 2 no-alloc tests passed, and 2 doctests
+  passed.
+- `cargo test --features dasp_support`: all tests passed.
+- `cargo test --release`: all tests passed.
+- `cargo check --all-targets`: clean, 0 warnings.
+- `cargo doc --no-deps`: clean, 0 warnings.
+
+---
+
+# Phase 3 – Delay, Reverb & Modulation
+
+Modules added without modifying existing implementations. Existing `mod.rs` files received only
+additive `pub mod` and `pub use` declarations.
+
+## Delay & Time-Based Effects
+
+| Module | Path |
+|---|---|
+| Multi-tap & ping-pong stereo delay with damped feedback | `src/synthesis/effects/multitap_delay.rs` |
+| 3-head magnetic tape delay (wow, flutter, feedback saturation) | `src/synthesis/effects/tape_delay.rs` |
+| 16-voice granular delay (pitch shift, reverse, spray, spread, freeze) | `src/synthesis/effects/granular_delay.rs` |
+| Dual-head crossfading reverse stereo delay | `src/synthesis/effects/reverse_delay.rs` |
+| Seamless overlap-add freeze delay / infinite sustain looper | `src/synthesis/effects/freeze_delay.rs` |
+
+## Reverb & Diffusion
+
+| Module | Path |
+|---|---|
+| Dattorro (1997) figure-eight stereo plate reverb | `src/synthesis/effects/plate_reverb.rs` |
+| Physical 3-spring mechanical reverb tank with 20-stage dispersion | `src/synthesis/effects/spring_reverb.rs` |
+| Unitary 4-channel cascaded Walsh-Hadamard diffusion network | `src/synthesis/effects/diffusion_network.rs` |
+| 8-channel advanced FDN (Hadamard/Householder, 2-band T60, freeze) | `src/synthesis/effects/advanced_fdn.rs` |
+
+## Modulation & LFOs
+
+| Module | Path |
+|---|---|
+| Dedicated tremolo (Mono, StereoPan, Harmonic dual-band) | `src/synthesis/effects/tremolo.rs` |
+| Dedicated Doppler pitch-modulation vibrato | `src/synthesis/effects/vibrato.rs` |
+| Stereo auto-panner (ConstantPower / Linear, 5 shapes) | `src/synthesis/effects/auto_pan.rs` |
+| Leslie-style dual-rotor rotary speaker simulation | `src/synthesis/effects/rotary_speaker.rs` |
+| 12-shape morphing LFO (bank scan, skew, bend, slew, tempo sync, one-shot) | `src/synthesis/modulators/morphing_lfo.rs` |
+| Allocation-free hot-path verification for all Phase 3 processors | `tests/phase3_no_alloc.rs` |
+
+## Phase 3 Integration
+
+The new public API is reachable through:
+
+- `o3dsp::synthesis::effects::{MultiTapDelay, DelayTap, DelayRouting, MAX_DELAY_TAPS, TapeDelay}`
+- `o3dsp::synthesis::effects::{GranularDelay, MAX_GRAIN_VOICES, ReverseDelay, FreezeDelay}`
+- `o3dsp::synthesis::effects::{PlateReverb, SpringReverb, DiffusionNetwork, MAX_DIFFUSION_STAGES, AdvancedFdn, FdnMatrix}`
+- `o3dsp::synthesis::effects::{Tremolo, TremoloMode, TremoloWaveform, Vibrato, VibratoWaveform}`
+- `o3dsp::synthesis::effects::{AutoPan, AutoPanShape, PanLaw, RotarySpeaker, RotarySpeed}`
+- `o3dsp::synthesis::modulators::{MorphingLfo, MorphingLfoShape, LfoPolarity}`
+
+Additive `mod.rs` edits:
+
+- `src/synthesis/effects/mod.rs`
+- `src/synthesis/modulators/mod.rs`
+
+## Phase 3 Design Notes
+
+- `ReverseDelay` and `FreezeDelay` use complementary `sin^2(pi * phase)` / `cos^2(pi * phase)`
+  dual-head crossfades so continuous reverse playback and freeze looping remain click-free without
+  runtime allocations.
+- `AdvancedFdn` uses a 1-pole crossover (`lp` + `hp`) inside each of its 8 modulated delay lines
+  to achieve independent low- and high-frequency T60 decay times (`g_low * lp + g_high * hp`),
+  staying unconditionally stable (`|g| < 1`) and switching to a lossless unitary loop when frozen.
+- `RotarySpeaker` models independent horn (`0.8 s` / `1.1 s`) and drum (`2.5 s` / `3.2 s`)
+  mechanical inertia over an 800 Hz 4th-order Linkwitz-Riley crossover with dual-mic Doppler
+  delay lines and off-axis HF shading.
+- `MorphingLfo` supports continuous 2-shape morphing as well as single-knob 5-shape bank scanning
+  (`Sine -> Triangle -> SawUp -> Square -> SampleAndHold`) with phase skew, curve bend, slew
+  limiting, tempo sync, quadrature output, and one-shot mode.
+
+## Phase 3 Verification
+
+- `cargo test`: 606 library tests passed, 7 convolution no-alloc tests passed, 6 effects no-alloc
+  tests passed, 5 existing no-alloc tests passed, 3 Phase 2 no-alloc tests passed, 3 Phase 3
+  no-alloc tests passed, and 2 doctests passed.
+- `cargo test --features dasp_support`: 607 library tests and all integration/doctests passed.
+- `cargo test --release`: 606 library tests and all integration/doctests passed.
+- `cargo check --all-targets`: clean, 0 warnings.
+- `cargo doc --no-deps`: clean, 0 warnings.
+
+---
+
+# Phase 4 – Analysis, Detection & Utilities
+
+Modules added without modifying existing implementations. Existing `mod.rs` files received only
+additive `pub mod` and `pub use` declarations.
+
+## Analysis, Detection & Metering
+
+| Module | Path |
+|---|---|
+| FFT-accelerated YIN pitch detector with parabolic lag refinement | `src/synthesis/spectral/pitch_detector.rs` |
+| Adaptive onset / transient detector (SpectralFlux, HFC, EnergyDerivative) | `src/synthesis/spectral/onset_detector.rs` |
+| 4x oversampled ITU-R BS.1770-4 style True Peak meter (dBTP) | `src/synthesis/metering/true_peak_meter.rs` |
+
+## Spectral, Frequency Shifting & Vocoder
+
+| Module | Path |
+|---|---|
+| STFT spectral freeze-and-scrub processor with blur and phase randomization | `src/synthesis/effects/spectral_freeze.rs` |
+| Bode-style SSB frequency shifter (4+4 Hilbert allpass network) | `src/synthesis/effects/frequency_shifter.rs` |
+| Multi-band channel vocoder (4–32 TPT SVF bands, formant shift, sibilance) | `src/synthesis/effects/vocoder.rs` |
+
+## Anti-Aliasing & Gain Staging Utilities
+
+| Module | Path |
+|---|---|
+| `StereoOversampler`, `Adaa1` (ADAA1 waveshaper), `poly_blep`, `poly_blamp` | `src/synthesis/utils/anti_aliasing.rs` |
+| `GainStage` and `AutoGainCompensator` (gated RMS loudness matching) | `src/synthesis/utils/gain_staging.rs` |
+| Allocation-free hot-path verification for all Phase 4 modules | `tests/phase4_no_alloc.rs` |
+
+## Phase 4 Integration
+
+The new public API is reachable through:
+
+- `o3dsp::synthesis::spectral::{YinPitchDetector, PitchEstimate, OnsetDetector, OnsetMethod, OnsetEvent}`
+- `o3dsp::synthesis::effects::{SpectralFreeze, FrequencyShifter, SidebandMode, Vocoder, MAX_VOCODER_BANDS}`
+- `o3dsp::synthesis::metering::TruePeakMeter`
+- `o3dsp::synthesis::utils::{StereoOversampler, Adaa1, AdaaCurve, poly_blep, poly_blamp, GainStage, AutoGainCompensator}`
+
+Additive `mod.rs` edits:
+
+- `src/synthesis/spectral/mod.rs`
+- `src/synthesis/effects/mod.rs`
+- `src/synthesis/metering/mod.rs`
+- `src/synthesis/utils/mod.rs`
+
+## Phase 4 Design Notes
+
+- `YinPitchDetector` computes exact cross-correlations via `IFFT(conj(FFT(a)) * FFT(b))` combined
+  with `O(1)` prefix-sum window energies, reducing complexity from `O(W^2)` to `O(N log N)` with
+  zero hot-path allocations.
+- `FrequencyShifter` uses Olli Niemitalo's 4+4 cascaded 2nd-order Hilbert allpass pair for
+  zero-latency ~30 dB sideband rejection.
+- `TruePeakMeter` uses a 4-phase × 12-tap Blackman-Harris windowed sinc FIR interpolator on fixed
+  stack shift registers to detect inter-sample peaks (including the classic `+3 dB` `Fs/4`
+  45°-shifted sine overshoot).
+- `Adaa1` evaluates overflow-safe analytic antiderivatives `F1(x)` (in `f64` internally for
+  numerical precision) to suppress aliasing at zero latency.
+
+## Phase 4 Verification
+
+- `cargo test`: 639 library tests passed, 7 convolution no-alloc tests passed, 6 effects no-alloc
+  tests passed, 5 existing no-alloc tests passed, 3 Phase 2 no-alloc tests passed, 3 Phase 3
+  no-alloc tests passed, 3 Phase 4 no-alloc tests passed, and 2 doctests passed.
+- `cargo test --features dasp_support`: 640 library tests and all integration/doctests passed.
+- `cargo test --release`: 639 library tests and all integration/doctests passed.
+- `cargo check --all-targets`: clean, 0 warnings.
+- `cargo doc --no-deps`: clean, 0 warnings.

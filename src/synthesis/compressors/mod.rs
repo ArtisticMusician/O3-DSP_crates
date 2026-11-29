@@ -1,23 +1,29 @@
 pub mod drum_compressor;
+pub mod expander;
 pub mod gate_expander;
 pub mod lookahead_limiter;
 pub mod multiband_compressor;
+pub mod parallel_compressor;
 pub mod peak_limiter;
 pub mod sidechain_compressor;
 pub mod sidechain_gate;
 pub mod ssl_glue_compressor;
+pub mod upward_compressor;
 pub mod vocal_compressor;
 
 mod sidechain_detector;
 
 pub use drum_compressor::DrumCompressor;
+pub use expander::{Expander, ExpanderMode};
 pub use gate_expander::GateExpander;
 pub use lookahead_limiter::LookaheadLimiter;
 pub use multiband_compressor::MultibandCompressor;
+pub use parallel_compressor::{BlendMode, ParallelCompressor, StereoParallelBlend};
 pub use peak_limiter::PeakLimiter;
 pub use sidechain_compressor::SidechainCompressor;
 pub use sidechain_gate::SidechainGate;
 pub use ssl_glue_compressor::SslGlueCompressor;
+pub use upward_compressor::{DetectorMode, UpwardCompressor};
 pub use vocal_compressor::VocalCompressor;
 
 /// One dynamics processor, selected at runtime.
