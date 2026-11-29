@@ -339,3 +339,80 @@ Additive `mod.rs` edits:
 - `cargo test --release`: 639 library tests and all integration/doctests passed.
 - `cargo check --all-targets`: clean, 0 warnings.
 - `cargo doc --no-deps`: clean, 0 warnings.
+
+---
+
+# Phase 5 – Advanced Synthesis & Filter Extensions
+
+Modules added without modifying existing implementations. Existing `mod.rs` files received only
+additive `pub mod` and `pub use` declarations.
+
+## Advanced Synthesis
+
+| Module | Path |
+|---|---|
+| 6-operator DX-style FM engine (`AdvancedFmSynth`) | `src/synthesis/oscillators/advanced_fm.rs` |
+| Unified waveguide + modal resonator instrument (`WaveguideModalInstrument`) | `src/synthesis/oscillators/waveguide_modal.rs` |
+| Closed-loop mass-spring-damper scanned synth (`ScannedSynth`) | `src/synthesis/oscillators/scanned_synth.rs` |
+| Pre-allocated granular cloud engine (`GranularCloudEngine`) | `src/synthesis/oscillators/granular_cloud.rs` |
+| 2D X/Y bilinear 4-corner wavetable morphing oscillator (`VectorMorphOscillator`) | `src/synthesis/oscillators/vector_morph.rs` |
+| Real-time recurrence-oscillator additive partial bank (`AdditivePartialBank`) | `src/synthesis/spectral/partial_bank.rs` |
+
+## Filter Extensions
+
+| Module | Path |
+|---|---|
+| ISO 10/31-band Constant-Q / Proportional-Q Graphic EQ (`ConstantQGraphicEq`) | `src/synthesis/filters/constant_q_graphic_eq.rs` |
+| Envelope & spectral-centroid modulated adaptive filter (`DynamicAdaptiveFilter`) | `src/synthesis/filters/dynamic_adaptive_filter.rs` |
+| Multi-band TPT SVF bank with continuous LP->BP->HP->Notch morph (`MorphingSvfBank`) | `src/synthesis/filters/morphing_svf_bank.rs` |
+| Allocation-free hot-path verification for all Phase 5 modules | `tests/phase5_no_alloc.rs` |
+
+## Phase 5 Integration
+
+The new public API is reachable through:
+
+- `o3dsp::synthesis::oscillators::{AdvancedFmSynth, FmAlgorithm, FmEnvelopeParams, FmOperatorParams, NUM_FM_OPERATORS}`
+- `o3dsp::synthesis::oscillators::{WaveguideModalInstrument, ExcitationModel, ModalBodyPreset, MAX_RESONANT_MODES}`
+- `o3dsp::synthesis::oscillators::{ScannedSynth, HammerShape, DEFAULT_SCANNED_NODES, MAX_SCANNED_NODES}`
+- `o3dsp::synthesis::oscillators::{GranularCloudEngine, GrainScheduleMode, GrainWindow, MAX_CLOUD_GRAINS}`
+- `o3dsp::synthesis::oscillators::{VectorMorphOscillator, CornerWaveform, TrajectoryMode}`
+- `o3dsp::synthesis::spectral::{AdditivePartialBank, FormantBand, MAX_BANK_PARTIALS, MAX_FORMANT_BANDS}`
+- `o3dsp::synthesis::filters::{ConstantQGraphicEq, GraphicEqLayout, GraphicEqTopology, ISO_10_BAND_FREQS, ISO_31_BAND_FREQS, MAX_GRAPHIC_EQ_BANDS}`
+- `o3dsp::synthesis::filters::{DynamicAdaptiveFilter, AdaptiveModSource, AdaptiveTarget, AdaptiveFilterMode}`
+- `o3dsp::synthesis::filters::{MorphingSvfBank, SvfBankRouting, MAX_SVF_BANK_BANDS}`
+
+Additive `mod.rs` edits:
+
+- `src/synthesis/oscillators/mod.rs`
+- `src/synthesis/spectral/mod.rs`
+- `src/synthesis/filters/mod.rs`
+
+## Phase 5 Design Notes
+
+- `AdvancedFmSynth` evaluates 8 classic DX-style DAGs in descending operator order and stabilizes
+  operator 6 self-feedback with a 2-sample averaging filter (`0.5 * (y[n-1] + y[n-2])`) to prevent
+  period-2 oscillation at maximum feedback.
+- `WaveguideModalInstrument` combines cubic Hermite fractional delay, 1st-order allpass dispersion,
+  and four physical excitation models (`PluckedString`, `BowedString`, `ReedWind`, `BrassLip`) with
+  an 8-mode parallel resonant body.
+- `ScannedSynth` runs a decimated symplectic mass-spring-damper ring on fixed stack arrays, scanned
+  at audio pitch via 4-point Hermite interpolation and DC-blocked.
+- `GranularCloudEngine` pre-allocates a 32-grain pool and 512-sample Hann/Tukey/Gaussian window
+  LUTs with zero hot-path trig or allocations.
+- `VectorMorphOscillator` builds 8-level band-limited mipmaps per corner (Lanczos-windowed harmonics
+  and DFT band-limiting for custom tables) and performs trilinear mip + bilinear X/Y morphing.
+- `AdditivePartialBank` uses coupled-form complex-phasor recurrence oscillators with fast
+  amplitude-preserving renormalization (`1.5 - 0.5 * r^2`) and control-stride coefficient updates.
+- `ConstantQGraphicEq` uses `f64` biquad states/coefficients for numerical stability at 20 Hz / 96 kHz
+  and supports both cascaded peaking and parallel unity-peak bandpass summing with proportional-Q.
+- `DynamicAdaptiveFilter` uses an O(1) Hjorth-mobility spectral centroid estimator alongside an
+  attack/release envelope follower to modulate a zero-delay-feedback TPT SVF.
+- `MorphingSvfBank` stacks up to 8 TPT SVF bands in parallel or serial routing with continuous
+  `LP -> BP -> HP -> Notch` morphing and logarithmic octave frequency spread.
+
+## Phase 5 Verification
+
+- `cargo test --workspace`: 665 library tests passed, 7 convolution no-alloc tests passed, 6 effects
+  no-alloc tests passed, 5 existing no-alloc tests passed, 3 Phase 2 no-alloc tests passed, 3 Phase 3
+  no-alloc tests passed, 3 Phase 4 no-alloc tests passed, 2 Phase 5 no-alloc tests passed, and 2
+  doctests passed (0 warnings).

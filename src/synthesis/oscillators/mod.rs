@@ -9,6 +9,11 @@ pub mod sine_bank;
 pub mod supersaw;
 pub mod vector;
 pub mod wavetable;
+pub mod advanced_fm;
+pub mod waveguide_modal;
+pub mod scanned_synth;
+pub mod granular_cloud;
+pub mod vector_morph;
 
 pub use fm_operator::FmOperator;
 pub use granular::GranularOscillator;
@@ -21,6 +26,19 @@ pub use sine_bank::SineBank;
 pub use supersaw::Supersaw;
 pub use vector::VectorSynthesis;
 pub use wavetable::WavetableOscillator;
+pub use advanced_fm::{
+    AdvancedFmSynth, FmAlgorithm, FmEnvelopeParams, FmOperatorParams, NUM_FM_OPERATORS,
+};
+pub use waveguide_modal::{
+    ExcitationModel, ModalBodyPreset, WaveguideModalInstrument, MAX_RESONANT_MODES,
+};
+pub use scanned_synth::{
+    HammerShape, ScannedSynth, DEFAULT_SCANNED_NODES, MAX_SCANNED_NODES,
+};
+pub use granular_cloud::{
+    GrainScheduleMode, GrainWindow, GranularCloudEngine, MAX_CLOUD_GRAINS,
+};
+pub use vector_morph::{CornerWaveform, TrajectoryMode, VectorMorphOscillator};
 
 use crate::synthesis::spectral::AdditiveOscillator;
 

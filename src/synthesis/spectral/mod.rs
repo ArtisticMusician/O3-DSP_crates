@@ -11,6 +11,7 @@ pub mod fft;
 pub mod morph;
 pub mod onset_detector;
 pub mod pitch_detector;
+pub mod partial_bank;
 pub mod spectrum;
 
 pub use additive::AdditiveOscillator;
@@ -18,6 +19,9 @@ pub use analysis::SpectralAnalyser;
 pub use fft::{Complex, Fft};
 pub use morph::SpectrumMorph;
 pub use onset_detector::{OnsetDetector, OnsetEvent, OnsetMethod};
+pub use partial_bank::{
+    AdditivePartialBank, FormantBand, MAX_BANK_PARTIALS, MAX_FORMANT_BANDS,
+};
 pub use pitch_detector::{PitchEstimate, YinPitchDetector};
 pub use spectrum::{HarmonicSpectrum, MAX_PARTIALS};
 

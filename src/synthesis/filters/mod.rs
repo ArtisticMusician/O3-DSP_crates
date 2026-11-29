@@ -17,6 +17,9 @@ pub mod state_variable;
 pub mod biquad_bank;
 pub mod diode_ladder;
 pub mod dynamic_eq;
+pub mod constant_q_graphic_eq;
+pub mod dynamic_adaptive_filter;
+pub mod morphing_svf_bank;
 
 pub use allpass::AllpassFilter;
 pub use biquad::{BiquadFilter, BiquadType};
@@ -37,6 +40,14 @@ pub use state_variable::{StateVariableFilter, SvfMode};
 pub use biquad_bank::{BiquadBank, GraphicEq};
 pub use diode_ladder::DiodeLadderFilter;
 pub use dynamic_eq::{DynamicEq, DynamicEqBandKind, DynamicEqMode, MAX_DYNAMIC_EQ_BANDS};
+pub use constant_q_graphic_eq::{
+    ConstantQGraphicEq, GraphicEqLayout, GraphicEqTopology, ISO_10_BAND_FREQS, ISO_31_BAND_FREQS,
+    MAX_GRAPHIC_EQ_BANDS,
+};
+pub use dynamic_adaptive_filter::{
+    AdaptiveFilterMode, AdaptiveModSource, AdaptiveTarget, DynamicAdaptiveFilter,
+};
+pub use morphing_svf_bank::{MorphingSvfBank, SvfBankRouting, MAX_SVF_BANK_BANDS};
 
 use crate::synthesis::utils::Processor;
 
