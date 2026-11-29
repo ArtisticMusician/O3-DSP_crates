@@ -479,3 +479,9 @@ HarmonicGrainResonator - src/synthesis/Fringe/harmonic_grain_resonator.rs
 FormantSpectralReverb - src/synthesis/Fringe/formant_spectral_reverb.rs
 SubHarmonicSaturator - src/synthesis/Fringe/sub_harmonic_saturator.rs
 SympatheticStringNetwork - src/synthesis/Fringe/sympathetic_string_network.rs
+
+EdsmVoice - src/synthesis/spectral/edsm_voice.rs
+FormantWavefolder - src/synthesis/oscillators/formant_wavefolder.rs
+SubHarmonicLattice - src/synthesis/oscillators/sub_harmonic_lattice.rs
+SympatheticWaveguide - src/synthesis/physical/sympathetic_waveguide.rs
+TransientTapeDrift - src/synthesis/effects/transient_tape_drift.rs

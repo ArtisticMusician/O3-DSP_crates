@@ -12,3 +12,5 @@ pub use waveguide_blocks::{
     MAX_DISPERSION_STAGES,
 };
 pub mod nonlinear_modal_bank;
+
+pub mod sympathetic_waveguide;

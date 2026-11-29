@@ -97,3 +97,6 @@ mod tests {
     }
 }
 pub mod scanned_wavetable_osc;
+
+pub mod formant_wavefolder;
+pub mod sub_harmonic_lattice;

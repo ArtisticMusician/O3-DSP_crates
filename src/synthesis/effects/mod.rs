@@ -204,3 +204,5 @@ mod tests {
 }
 pub mod chaotic_fdn;
 pub mod dispersion_network;
+
+pub mod transient_tape_drift;

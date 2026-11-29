@@ -48,3 +48,5 @@ impl Partial {
         }
     }
 }
+
+pub mod edsm_voice;
