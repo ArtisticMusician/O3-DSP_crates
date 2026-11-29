@@ -32,7 +32,11 @@ impl MidSideFrame {
     /// Decode the frame back to a left/right pair.
     #[inline(always)]
     pub fn decode(self) -> (f32, f32) {
-        (self.mid + self.side, self.mid - self.side)
+        let m = if self.mid.is_finite() { self.mid } else { 0.0 };
+        let s = if self.side.is_finite() { self.side } else { 0.0 };
+        let l = m + s;
+        let r = m - s;
+        (if l.is_finite() { l } else { 0.0 }, if r.is_finite() { r } else { 0.0 })
     }
 }
 
@@ -53,9 +57,13 @@ impl MidSideCodec {
     /// Encode a stereo pair to mid/side.
     #[inline(always)]
     pub fn encode(&self, left: f32, right: f32) -> MidSideFrame {
+        let l = if left.is_finite() { left } else { 0.0 };
+        let r = if right.is_finite() { right } else { 0.0 };
+        let m = (l + r) * 0.5;
+        let s = (l - r) * 0.5;
         MidSideFrame {
-            mid: (left + right) * 0.5,
-            side: (left - right) * 0.5,
+            mid: if m.is_finite() { m } else { 0.0 },
+            side: if s.is_finite() { s } else { 0.0 },
         }
     }
 
@@ -189,5 +197,14 @@ mod tests {
             assert!((out_left[index] - left[index]).abs() < 1e-6);
             assert!((out_right[index] - right[index]).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn silence_dc_and_nan_inputs_stay_finite() {
+        let codec = MidSideCodec::new();
+        assert_eq!(codec.decode(codec.encode(0.0, 0.0)), (0.0, 0.0));
+        assert_eq!(codec.decode(codec.encode(1.0, 1.0)), (1.0, 1.0));
+        let (l, r) = codec.decode(codec.encode(f32::NAN, f32::INFINITY));
+        assert!(l.is_finite() && r.is_finite());
     }
 }

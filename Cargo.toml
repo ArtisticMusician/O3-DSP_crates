@@ -18,5 +18,14 @@ version = "0.11"
 optional = true
 features = ["signal"]
 
+# Timing only. Dev-dependencies are never linked into the library, so the crate itself stays
+# dependency-free.
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "effects"
+harness = false
+
 [profile.release]
 lto = "thin"

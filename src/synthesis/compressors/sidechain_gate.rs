@@ -152,6 +152,8 @@ impl SidechainGate {
         key_left: f32,
         key_right: f32,
     ) -> (f32, f32) {
+        let main_left = if main_left.is_finite() { main_left } else { 0.0 };
+        let main_right = if main_right.is_finite() { main_right } else { 0.0 };
         let level_db = self.detector.process_stereo(key_left, key_right);
         let open_threshold = self.threshold_db;
         let close_threshold = self.threshold_db - self.hysteresis_db;
@@ -182,9 +184,19 @@ impl SidechainGate {
         } else {
             self.release_coef
         };
-        self.gain = coefficient * self.gain + (1.0 - coefficient) * target;
+        let next_gain = coefficient * self.gain + (1.0 - coefficient) * target;
+        self.gain = if !next_gain.is_finite() || next_gain.abs() < 1e-20 {
+            0.0
+        } else {
+            next_gain
+        };
 
-        (main_left * self.gain, main_right * self.gain)
+        let out_l = main_left * self.gain;
+        let out_r = main_right * self.gain;
+        (
+            if out_l.is_finite() { out_l } else { 0.0 },
+            if out_r.is_finite() { out_r } else { 0.0 },
+        )
     }
 
     /// Process one mono frame with a mono key.
@@ -433,5 +445,20 @@ mod tests {
         gate.reset();
         assert!(!gate.is_open());
         assert!(gate.gain_reduction_db() > 50.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut gate = SidechainGate::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = gate.process_sample(x, -x, r, x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

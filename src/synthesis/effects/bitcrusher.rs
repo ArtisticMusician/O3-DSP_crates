@@ -1,4 +1,4 @@
-use crate::synthesis::utils::parameter_smoother::ParameterSmoother;
+use crate::synthesis::utils::{parameter_smoother::ParameterSmoother, Processor};
 
 /// A digital degradation effect supporting bit-depth truncation and sample-rate reduction.
 #[derive(Debug, Clone)]
@@ -113,6 +113,13 @@ impl Bitcrusher {
             *l_out = l;
             *r_out = r;
         }
+    }
+}
+
+impl Processor for Bitcrusher {
+    #[inline(always)]
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        self.process(sample)
     }
 }
 

@@ -7,7 +7,7 @@
 //! independent harmonic and percussive audio streams.
 
 use crate::synthesis::spectral::{Complex, Fft};
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::TAU;
 
 const MIN_FFT_SIZE: usize = 64;
@@ -124,8 +124,8 @@ pub struct HpssSeparator {
 
     wiener_power: f32,
     separation_margin: f32,
-    harmonic_gain: f32,
-    percussive_gain: f32,
+    harmonic_gain_smoother: ParameterSmoother,
+    percussive_gain_smoother: ParameterSmoother,
     monitor_mode: HpssMonitorMode,
 }
 
@@ -197,8 +197,8 @@ impl HpssSeparator {
             emit_abs: 0,
             wiener_power: 2.0,
             separation_margin: 1.0,
-            harmonic_gain: 1.0,
-            percussive_gain: 1.0,
+            harmonic_gain_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
+            percussive_gain_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
             monitor_mode: HpssMonitorMode::Mix,
         }
     }
@@ -251,12 +251,14 @@ impl HpssSeparator {
 
     /// Set harmonic output gain (`0.0..=4.0`).
     pub fn set_harmonic_gain(&mut self, gain: f32) {
-        self.harmonic_gain = sanitize(gain, 1.0, 0.0, 4.0);
+        self.harmonic_gain_smoother
+            .set_target(sanitize(gain, 1.0, 0.0, 4.0));
     }
 
     /// Set percussive output gain (`0.0..=4.0`).
     pub fn set_percussive_gain(&mut self, gain: f32) {
-        self.percussive_gain = sanitize(gain, 1.0, 0.0, 4.0);
+        self.percussive_gain_smoother
+            .set_target(sanitize(gain, 1.0, 0.0, 4.0));
     }
 
     /// Select output routing for [`Processor::process_sample`].
@@ -266,6 +268,8 @@ impl HpssSeparator {
 
     /// Clear all STFT, median history, and overlap-add buffers.
     pub fn reset(&mut self) {
+        self.harmonic_gain_smoother.snap();
+        self.percussive_gain_smoother.snap();
         self.input.fill(0.0);
         self.read_pos = 0;
         self.count = 0;
@@ -369,13 +373,16 @@ impl HpssSeparator {
             self.process_frame();
         }
 
+        let h_gain = self.harmonic_gain_smoother.process_sample();
+        let p_gain = self.percussive_gain_smoother.process_sample();
+
         if self.emit_abs >= self.write_abs {
             return HpssOutput::default();
         }
         let slot = (self.emit_abs as usize) & self.ola_mask;
         let normalizer = self.norm[slot].max(0.25);
-        let h = flush_denormal(self.ola_h[slot] / normalizer) * self.harmonic_gain;
-        let p = flush_denormal(self.ola_p[slot] / normalizer) * self.percussive_gain;
+        let h = flush_denormal(self.ola_h[slot] / normalizer) * h_gain;
+        let p = flush_denormal(self.ola_p[slot] / normalizer) * p_gain;
         self.ola_h[slot] = 0.0;
         self.ola_p[slot] = 0.0;
         self.norm[slot] = 0.0;

@@ -121,7 +121,7 @@ impl StftEngine {
             return false;
         }
         let index = (self.read_pos + self.count) & (self.size - 1);
-        self.input[index] = sample;
+        self.input[index] = if sample.is_finite() { sample } else { 0.0 };
         self.count += 1;
         true
     }
@@ -207,7 +207,7 @@ impl StftEngine {
         self.ola[slot] = 0.0;
         self.norm[slot] = 0.0;
         self.emit_abs += 1;
-        Some(sample)
+        Some(if sample.is_finite() { sample } else { 0.0 })
     }
 
     /// Clear every history buffer. Configuration is kept.
@@ -415,5 +415,26 @@ mod tests {
         assert!((lerp(2.0, 6.0, 0.0) - 2.0).abs() < 1e-6);
         assert!((lerp(2.0, 6.0, 1.0) - 6.0).abs() < 1e-6);
         assert!((lerp(2.0, 6.0, 0.25) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn silence_dc_and_randomized_stress_stay_finite() {
+        let mut engine = StftEngine::new(256, 64);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..1024 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i < 256 { 0.0 } else if i % 251 == 7 { f32::NAN } else { r };
+            let _ = engine.push_sample(x);
+            while engine.frame_ready() && engine.can_synthesize(64) {
+                engine.analyze();
+                let _ = engine.synthesize(64);
+            }
+            if let Some(y) = engine.pull_output() {
+                assert!(y.is_finite());
+            }
+        }
     }
 }

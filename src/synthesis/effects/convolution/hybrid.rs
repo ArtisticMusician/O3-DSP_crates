@@ -65,11 +65,13 @@ impl HybridConvolver {
     /// Convolve one sample with no added latency.
     #[inline]
     pub fn process_sample(&mut self, input: f32) -> f32 {
+        let input = if input.is_finite() { input } else { 0.0 };
         let head = self.head.process_sample(input);
-        match &mut self.tail {
+        let out = match &mut self.tail {
             Some(tail) => head + tail.process_sample(input),
             None => head,
-        }
+        };
+        if out.is_finite() { out } else { 0.0 }
     }
 
     /// Convolve a block into a separate output slice.
@@ -385,6 +387,21 @@ mod tests {
             let sample = if index % 2 == 0 { 1.0e6 } else { -1.0e6 };
             let output = convolver.process_sample(sample);
             assert!(output.is_finite(), "output became {output} at {index}");
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let ir = [0.5; 64];
+        let mut convolver = HybridConvolver::new(&ir, 32);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(convolver.process_sample(x).is_finite());
         }
     }
 }

@@ -21,6 +21,11 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct SvfBandpass2 {
     ic1eq: f32,
@@ -38,8 +43,8 @@ impl SvfBandpass2 {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         k * v1
     }
 
@@ -48,8 +53,8 @@ impl SvfBandpass2 {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         v0 - k * v1 - v2
     }
 }
@@ -271,7 +276,7 @@ impl Vocoder {
             } else {
                 self.release_coef
             };
-            band.envelope = coef * band.envelope + (1.0 - coef) * rect;
+            band.envelope = flush_denormal(coef * band.envelope + (1.0 - coef) * rect);
 
             let c_l1 = band.car_l1.process_bp(cl, ca1, ca2, ca3, ck);
             let c_l2 = band.car_l2.process_bp(c_l1, ca1, ca2, ca3, ck);
@@ -389,5 +394,20 @@ mod tests {
 
         voc.reset();
         assert_eq!(voc.process_sample(1.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut voc = Vocoder::new(48_000.0, 16);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = voc.process_stereo(x, -x, r);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

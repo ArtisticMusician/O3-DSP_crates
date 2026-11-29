@@ -25,6 +25,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
 }
 
 #[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
 fn hz_to_mel(hz: f32) -> f32 {
     2595.0 * (1.0 + hz / 700.0).log10()
 }
@@ -369,7 +378,8 @@ impl AudioSimilarityMatcher {
             let a = self.smoothing;
             let b = 1.0 - a;
             for i in 0..self.num_mfcc {
-                self.latest_desc.mfcc[i] = a * self.latest_desc.mfcc[i] + b * raw_desc.mfcc[i];
+                self.latest_desc.mfcc[i] =
+                    flush_denormal(a * self.latest_desc.mfcc[i] + b * raw_desc.mfcc[i]);
             }
             self.latest_desc.energy_db = raw_desc.energy_db;
         } else {

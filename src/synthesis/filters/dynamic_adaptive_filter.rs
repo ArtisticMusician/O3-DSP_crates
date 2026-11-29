@@ -2,7 +2,7 @@
 //! an O(1) spectral centroid estimator (auto-wah, dynamic EQ, resonance tamer).
 
 use crate::synthesis::math_utils::{db_to_linear, linear_to_db};
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::PI;
 
 #[inline(always)]
@@ -51,14 +51,14 @@ pub struct DynamicAdaptiveFilter {
     mod_source: AdaptiveModSource,
     target: AdaptiveTarget,
 
-    base_cutoff_hz: f32,
-    q: f32,
-    static_gain_db: f32,
+    base_cutoff_smoother: ParameterSmoother,
+    q_smoother: ParameterSmoother,
+    static_gain_smoother: ParameterSmoother,
     threshold_db: f32,
-    cutoff_mod_octaves: f32,
-    gain_mod_db: f32,
-    source_blend: f32,
-    mix: f32,
+    cutoff_mod_smoother: ParameterSmoother,
+    gain_mod_smoother: ParameterSmoother,
+    source_blend_smoother: ParameterSmoother,
+    mix_smoother: ParameterSmoother,
 
     attack_coef: f32,
     release_coef: f32,
@@ -95,14 +95,14 @@ impl DynamicAdaptiveFilter {
             mode: AdaptiveFilterMode::LowPass,
             mod_source: AdaptiveModSource::Envelope,
             target: AdaptiveTarget::Cutoff,
-            base_cutoff_hz: 600.0,
-            q: 2.0,
-            static_gain_db: 0.0,
+            base_cutoff_smoother: ParameterSmoother::new(sr, 15.0, 600.0),
+            q_smoother: ParameterSmoother::new(sr, 15.0, 2.0),
+            static_gain_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             threshold_db: -24.0,
-            cutoff_mod_octaves: 2.0,
-            gain_mod_db: 0.0,
-            source_blend: 0.5,
-            mix: 1.0,
+            cutoff_mod_smoother: ParameterSmoother::new(sr, 10.0, 2.0),
+            gain_mod_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
+            source_blend_smoother: ParameterSmoother::new(sr, 10.0, 0.5),
+            mix_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
             attack_coef: 0.0,
             release_coef: 0.0,
             centroid_coef: (-1.0 / (0.015 * sr)).exp(),
@@ -137,17 +137,19 @@ impl DynamicAdaptiveFilter {
 
     /// Set resting base cutoff frequency in Hz (`20.0..=nyquist*0.45`).
     pub fn set_base_cutoff_hz(&mut self, freq_hz: f32) {
-        self.base_cutoff_hz = sanitize(freq_hz, 600.0, 20.0, self.sample_rate * 0.45);
+        self.base_cutoff_smoother
+            .set_target(sanitize(freq_hz, 600.0, 20.0, self.sample_rate * 0.45));
     }
 
     /// Set filter resonance Q (`0.5..=20.0`).
     pub fn set_q(&mut self, q: f32) {
-        self.q = sanitize(q, 2.0, 0.5, 20.0);
+        self.q_smoother.set_target(sanitize(q, 2.0, 0.5, 20.0));
     }
 
     /// Set static Bell gain in dB (`-24.0..=24.0`).
     pub fn set_static_gain_db(&mut self, gain_db: f32) {
-        self.static_gain_db = sanitize(gain_db, 0.0, -24.0, 24.0);
+        self.static_gain_smoother
+            .set_target(sanitize(gain_db, 0.0, -24.0, 24.0));
     }
 
     /// Set detector threshold in dB (`-60.0..=0.0`).
@@ -165,22 +167,25 @@ impl DynamicAdaptiveFilter {
 
     /// Set bidirectional cutoff modulation depth in octaves (`-4.0..=4.0`).
     pub fn set_cutoff_mod_octaves(&mut self, octaves: f32) {
-        self.cutoff_mod_octaves = sanitize(octaves, 2.0, -4.0, 4.0);
+        self.cutoff_mod_smoother
+            .set_target(sanitize(octaves, 2.0, -4.0, 4.0));
     }
 
     /// Set bidirectional Bell gain modulation depth in dB (`-24.0..=24.0`).
     pub fn set_gain_mod_db(&mut self, gain_db: f32) {
-        self.gain_mod_db = sanitize(gain_db, 0.0, -24.0, 24.0);
+        self.gain_mod_smoother
+            .set_target(sanitize(gain_db, 0.0, -24.0, 24.0));
     }
 
     /// Set blend between envelope (0.0) and centroid (1.0) in `Combined` mode.
     pub fn set_source_blend(&mut self, blend: f32) {
-        self.source_blend = sanitize(blend, 0.5, 0.0, 1.0);
+        self.source_blend_smoother
+            .set_target(sanitize(blend, 0.5, 0.0, 1.0));
     }
 
     /// Set dry/wet mix (`0.0..=1.0`).
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = sanitize(mix, 1.0, 0.0, 1.0);
+        self.mix_smoother.set_target(sanitize(mix, 1.0, 0.0, 1.0));
     }
 
     /// Current tracked envelope level (linear).
@@ -205,13 +210,20 @@ impl DynamicAdaptiveFilter {
 
     /// Reset all detector and SVF states.
     pub fn reset(&mut self) {
+        self.base_cutoff_smoother.snap();
+        self.q_smoother.snap();
+        self.static_gain_smoother.snap();
+        self.cutoff_mod_smoother.snap();
+        self.gain_mod_smoother.snap();
+        self.source_blend_smoother.snap();
+        self.mix_smoother.snap();
         self.envelope = 0.0;
         self.prev_key = 0.0;
         self.e_x = 0.0;
         self.e_dx = 0.0;
-        self.centroid_hz = self.base_cutoff_hz;
-        self.current_cutoff_hz = self.base_cutoff_hz;
-        self.current_gain_db = self.static_gain_db;
+        self.centroid_hz = self.base_cutoff_smoother.current_value();
+        self.current_cutoff_hz = self.base_cutoff_smoother.current_value();
+        self.current_gain_db = self.static_gain_smoother.current_value();
         self.ic1eq = 0.0;
         self.ic2eq = 0.0;
     }
@@ -219,6 +231,14 @@ impl DynamicAdaptiveFilter {
     /// Process `input` using an external `sidechain_key` signal for detection.
     #[inline(always)]
     pub fn process_with_sidechain(&mut self, input: f32, sidechain_key: f32) -> f32 {
+        let base_cutoff_hz = self.base_cutoff_smoother.process_sample();
+        let q = self.q_smoother.process_sample();
+        let static_gain_db = self.static_gain_smoother.process_sample();
+        let cutoff_mod_octaves = self.cutoff_mod_smoother.process_sample();
+        let gain_mod_db = self.gain_mod_smoother.process_sample();
+        let source_blend = self.source_blend_smoother.process_sample();
+        let mix = self.mix_smoother.process_sample();
+
         let x = if input.is_finite() { input } else { 0.0 };
         let key = if sidechain_key.is_finite() { sidechain_key } else { 0.0 };
 
@@ -255,22 +275,22 @@ impl DynamicAdaptiveFilter {
             AdaptiveModSource::Envelope => env_norm,
             AdaptiveModSource::SpectralCentroid => cent_norm,
             AdaptiveModSource::Combined => {
-                env_norm * (1.0 - self.source_blend) + cent_norm * self.source_blend
+                env_norm * (1.0 - source_blend) + cent_norm * source_blend
             }
         };
 
         // 4. Compute modulated cutoff & gain
         let cutoff = match self.target {
-            AdaptiveTarget::Cutoff | AdaptiveTarget::Both => (self.base_cutoff_hz
-                * 2.0_f32.powf(self.cutoff_mod_octaves * mod_val))
+            AdaptiveTarget::Cutoff | AdaptiveTarget::Both => (base_cutoff_hz
+                * 2.0_f32.powf(cutoff_mod_octaves * mod_val))
             .clamp(20.0, self.sample_rate * 0.45),
-            AdaptiveTarget::Gain => self.base_cutoff_hz,
+            AdaptiveTarget::Gain => base_cutoff_hz,
         };
         let gain_db = match self.target {
             AdaptiveTarget::Gain | AdaptiveTarget::Both => {
-                (self.static_gain_db + self.gain_mod_db * mod_val).clamp(-24.0, 24.0)
+                (static_gain_db + gain_mod_db * mod_val).clamp(-24.0, 24.0)
             }
-            AdaptiveTarget::Cutoff => self.static_gain_db,
+            AdaptiveTarget::Cutoff => static_gain_db,
         };
         self.current_cutoff_hz = cutoff;
         self.current_gain_db = gain_db;
@@ -278,22 +298,22 @@ impl DynamicAdaptiveFilter {
         // 5. Zero-delay-feedback TPT SVF
         let g = (PI * cutoff / self.sample_rate).tan();
         let (k, m0, m1, m2) = match self.mode {
-            AdaptiveFilterMode::LowPass => (1.0 / self.q, 0.0, 0.0, 1.0),
+            AdaptiveFilterMode::LowPass => (1.0 / q, 0.0, 0.0, 1.0),
             AdaptiveFilterMode::BandPass => {
-                let k = 1.0 / self.q;
+                let k = 1.0 / q;
                 (k, 0.0, k, 0.0)
             }
             AdaptiveFilterMode::HighPass => {
-                let k = 1.0 / self.q;
+                let k = 1.0 / q;
                 (k, 1.0, -k, -1.0)
             }
             AdaptiveFilterMode::Notch => {
-                let k = 1.0 / self.q;
+                let k = 1.0 / q;
                 (k, 1.0, -k, 0.0)
             }
             AdaptiveFilterMode::Bell => {
                 let a = db_to_linear(gain_db * 0.5).max(1e-4);
-                let k = 1.0 / (self.q * a);
+                let k = 1.0 / (q * a);
                 (k, 1.0, k * (a * a - 1.0), 0.0)
             }
         };
@@ -309,7 +329,7 @@ impl DynamicAdaptiveFilter {
         self.ic2eq = 2.0 * v2 - self.ic2eq;
 
         let wet = m0 * x + m1 * v1 + m2 * v2;
-        x * (1.0 - self.mix) + wet * self.mix
+        x * (1.0 - mix) + wet * mix
     }
 
     /// Process a single sample using internal self-detection.
@@ -396,5 +416,29 @@ mod tests {
         }
         assert!((low.current_centroid_hz() - 300.0).abs() < 30.0);
         assert!((high.current_centroid_hz() - 4000.0).abs() < 150.0);
+    }
+
+    #[test]
+    fn silence_extreme_nan_and_randomized_stress_stay_finite() {
+        let sr = 48_000.0;
+        let mut filter = DynamicAdaptiveFilter::new(sr);
+        for _ in 0..256 {
+            assert_eq!(filter.process_sample(0.0), 0.0);
+        }
+        filter.set_base_cutoff_hz(f32::NAN);
+        filter.set_q(f32::INFINITY);
+        filter.set_threshold_db(f32::NEG_INFINITY);
+        filter.set_gain_mod_db(f32::NAN);
+
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 499 == 7 { f32::NAN } else { r };
+            let y = filter.process_sample(x);
+            assert!(y.is_finite() && y.abs() < 100.0, "unstable at {i}: {y}");
+        }
     }
 }

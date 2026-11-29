@@ -27,6 +27,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Tube stage topology.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TubeTopology {
@@ -208,6 +218,7 @@ impl TubeSaturator {
     /// Process one audio sample.
     #[inline(always)]
     pub fn process(&mut self, input: f32) -> f32 {
+        let input = sanitize_sample(input);
         let drive = self.drive.process_sample();
         let bias = self.bias.process_sample();
         let out_gain = self.output_gain.process_sample();
@@ -225,7 +236,7 @@ impl TubeSaturator {
         } else {
             self.sag_release_coef
         };
-        self.sag_env = coef * self.sag_env + (1.0 - coef) * level;
+        self.sag_env = flush_denormal(coef * self.sag_env + (1.0 - coef) * level);
 
         let topology = self.topology;
         let sag_env = self.sag_env;
@@ -238,7 +249,7 @@ impl TubeSaturator {
         let filtered = self.tone_filter.process(self.dc_blocker.process(shaped));
         let wet = filtered * out_gain;
 
-        dry * (1.0 - mix) + wet * mix
+        sanitize_sample(dry * (1.0 - mix) + wet * mix)
     }
 
     /// Process a block of samples in place.
@@ -372,5 +383,19 @@ mod tests {
 
         tube.reset();
         assert_eq!(tube.process(0.0), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut tube = TubeSaturator::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(tube.process(x).is_finite());
+        }
     }
 }

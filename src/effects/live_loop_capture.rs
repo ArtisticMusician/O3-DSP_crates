@@ -533,4 +533,23 @@ mod tests {
             assert!(looper.process_sample(x).is_finite());
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut looper = LiveLoopLooper::new(48_000.0, 0.5);
+        looper.start_recording();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            if i == 1024 {
+                looper.stop_recording();
+                looper.start_overdub();
+            }
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(looper.process_sample(x).is_finite());
+        }
+    }
 }

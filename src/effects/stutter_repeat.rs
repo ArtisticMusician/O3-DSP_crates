@@ -28,6 +28,15 @@ fn sanitize_sample(x: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DeterministicRng {
     state: u64,
@@ -299,7 +308,8 @@ impl StutterRepeatEngine {
             if self.read_offset >= self.slice_len {
                 self.read_offset = 0;
                 self.repeat_count += 1;
-                self.current_repeat_gain *= self.retrigger_decay;
+                self.current_repeat_gain =
+                    flush_denormal(self.current_repeat_gain * self.retrigger_decay);
                 if self.trigger_probability > 0.0 && self.repeat_count >= self.max_repeats {
                     self.stuttering = false;
                 }

@@ -420,4 +420,17 @@ mod tests {
         assert_eq!(ir.samples(), &[0.0, 1.0]);
         assert_eq!(ir.into_vec(), vec![0.0, 1.0]);
     }
+
+    #[test]
+    fn randomized_ir_metrics_stay_finite() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let ir = ImpulseResponse::from_fn(256, |_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0
+        });
+        assert!(ir.validate().is_ok());
+        assert!(ir.peak().is_finite() && ir.rms().is_finite() && ir.energy().is_finite());
+    }
 }

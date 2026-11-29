@@ -19,6 +19,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Orthogonal feedback mixing matrix for [`AdvancedFdn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FdnMatrix {
@@ -318,6 +328,8 @@ impl AdvancedFdn {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let size = self.size.process_sample();
         let mix = self.mix.process_sample();
 
@@ -354,21 +366,21 @@ impl AdvancedFdn {
             let damped = if self.freeze {
                 x
             } else {
-                line.lp_state += self.crossover_alpha * (x - line.lp_state);
+                line.lp_state = flush_denormal(line.lp_state + self.crossover_alpha * (x - line.lp_state));
                 let lp = line.lp_state;
                 let hp = x - lp;
-                line.dc.process(self.g_low[i] * lp + self.g_high[i] * hp)
+                flush_denormal(line.dc.process(self.g_low[i] * lp + self.g_high[i] * hp))
             };
             let inj = if i % 2 == 0 { inj_even } else { inj_odd };
-            line.write(damped + inj);
+            line.write(flush_denormal(damped + inj));
         }
 
         let wet_l = (outs[0] + outs[2] + outs[4] + outs[6]) * 0.5;
         let wet_r = (outs[1] + outs[3] + outs[5] + outs[7]) * 0.5;
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
@@ -481,5 +493,20 @@ mod tests {
 
         fdn.reset();
         assert_eq!(fdn.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut fdn = AdvancedFdn::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = fdn.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

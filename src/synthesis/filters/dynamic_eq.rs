@@ -15,6 +15,7 @@
 //! per-sample gain modulation remains smooth and unconditionally stable.
 
 use crate::synthesis::math_utils::linear_to_db_approx;
+use crate::synthesis::utils::ParameterSmoother;
 use std::f32::consts::PI;
 
 /// Maximum number of bands supported by [`DynamicEq`].
@@ -27,6 +28,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     } else {
         fallback
     }
+}
+
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
 }
 
 /// Filter shape for a [`DynamicEq`] band.
@@ -81,8 +92,8 @@ impl TptSvfState {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         m0 * v0 + m1 * v1 + m2 * v2
     }
 
@@ -99,8 +110,8 @@ impl TptSvfState {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         match kind {
             DynamicEqBandKind::Bell => k * v1,
             DynamicEqBandKind::LowShelf => v2,
@@ -115,8 +126,9 @@ struct DynamicBand {
     kind: DynamicEqBandKind,
     mode: DynamicEqMode,
     frequency_hz: f32,
-    q: f32,
-    static_gain_db: f32,
+    freq_smoother: ParameterSmoother,
+    q_smoother: ParameterSmoother,
+    static_gain_smoother: ParameterSmoother,
     threshold_db: f32,
     ratio: f32,
     range_db: f32,
@@ -136,13 +148,15 @@ struct DynamicBand {
 
 impl DynamicBand {
     fn new(sample_rate: f32, frequency_hz: f32, kind: DynamicEqBandKind) -> Self {
+        let freq = sanitize(frequency_hz, 1_000.0, 20.0, sample_rate * 0.45);
         let mut band = Self {
             enabled: true,
             kind,
             mode: DynamicEqMode::Compress,
-            frequency_hz: sanitize(frequency_hz, 1_000.0, 20.0, sample_rate * 0.45),
-            q: 1.0,
-            static_gain_db: 0.0,
+            frequency_hz: freq,
+            freq_smoother: ParameterSmoother::new(sample_rate, 15.0, freq),
+            q_smoother: ParameterSmoother::new(sample_rate, 15.0, 1.0),
+            static_gain_smoother: ParameterSmoother::new(sample_rate, 10.0, 0.0),
             threshold_db: -18.0,
             ratio: 3.0,
             range_db: 12.0,
@@ -187,6 +201,9 @@ impl DynamicBand {
     }
 
     fn reset(&mut self) {
+        self.freq_smoother.snap();
+        self.q_smoother.snap();
+        self.static_gain_smoother.snap();
         self.rms_state = 0.0;
         self.dynamic_gain_db = 0.0;
         self.audio_l.reset();
@@ -224,10 +241,14 @@ impl DynamicBand {
             return (main_l, main_r);
         }
 
-        let g_base = (PI * self.frequency_hz / sample_rate).tan();
+        let freq_hz = self.freq_smoother.process_sample();
+        let q = self.q_smoother.process_sample();
+        let static_gain_db = self.static_gain_smoother.process_sample();
+
+        let g_base = (PI * freq_hz / sample_rate).tan();
 
         // 1. Detector SVF (unity gain at band focus)
-        let det_k = 1.0 / self.q;
+        let det_k = 1.0 / q;
         let det_a1 = 1.0 / (1.0 + g_base * (g_base + det_k));
         let det_a2 = g_base * det_a1;
         let det_a3 = g_base * det_a2;
@@ -239,7 +260,7 @@ impl DynamicBand {
             .process_detector(key_r, det_a1, det_a2, det_a3, det_k, self.kind);
 
         let power = 0.5 * (dl * dl + dr * dr);
-        self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        self.rms_state = flush_denormal(self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power);
         let level_db = linear_to_db_approx(self.rms_state.sqrt());
 
         // 2. Dynamic gain law
@@ -280,10 +301,10 @@ impl DynamicBand {
         } else {
             self.release_coef
         };
-        self.dynamic_gain_db = coef * self.dynamic_gain_db + (1.0 - coef) * target_dyn_db;
+        self.dynamic_gain_db = flush_denormal(coef * self.dynamic_gain_db + (1.0 - coef) * target_dyn_db);
 
         // 3. Audio TPT SVF
-        let total_gain_db = (self.static_gain_db + self.dynamic_gain_db).clamp(-24.0, 24.0);
+        let total_gain_db = (static_gain_db + self.dynamic_gain_db).clamp(-24.0, 24.0);
         if total_gain_db.abs() < 1e-4 && self.audio_l.ic1eq == 0.0 && self.audio_r.ic1eq == 0.0 {
             return (main_l, main_r);
         }
@@ -291,11 +312,11 @@ impl DynamicBand {
         let amp = 10.0f32.powf(total_gain_db * 0.025); // 10^(gain_db / 40)
         let (g, k, m0, m1, m2) = match self.kind {
             DynamicEqBandKind::Bell => {
-                let k = 1.0 / (self.q * amp);
+                let k = 1.0 / (q * amp);
                 (g_base, k, 1.0, k * (amp * amp - 1.0), 0.0)
             }
             DynamicEqBandKind::LowShelf => {
-                let k = 1.0 / self.q;
+                let k = 1.0 / q;
                 (
                     g_base / amp.sqrt(),
                     k,
@@ -305,7 +326,7 @@ impl DynamicBand {
                 )
             }
             DynamicEqBandKind::HighShelf => {
-                let k = 1.0 / self.q;
+                let k = 1.0 / q;
                 (
                     g_base * amp.sqrt(),
                     k,
@@ -411,22 +432,25 @@ impl DynamicEq {
     /// Set band center/cutoff frequency in Hz (`20.0..=0.45 * sample_rate`).
     pub fn set_band_frequency_hz(&mut self, band: usize, hz: f32) {
         if band < self.band_count {
-            self.bands[band].frequency_hz =
-                sanitize(hz, 1_000.0, 20.0, self.sample_rate * 0.45);
+            let f = sanitize(hz, 1_000.0, 20.0, self.sample_rate * 0.45);
+            self.bands[band].frequency_hz = f;
+            self.bands[band].freq_smoother.set_target(f);
         }
     }
 
     /// Set band Q factor (`0.1..=20.0`).
     pub fn set_band_q(&mut self, band: usize, q: f32) {
         if band < self.band_count {
-            self.bands[band].q = sanitize(q, 1.0, 0.1, 20.0);
+            self.bands[band].q_smoother.set_target(sanitize(q, 1.0, 0.1, 20.0));
         }
     }
 
     /// Set band static EQ gain in dB (`-24.0..=24.0`).
     pub fn set_band_static_gain_db(&mut self, band: usize, gain_db: f32) {
         if band < self.band_count {
-            self.bands[band].static_gain_db = sanitize(gain_db, 0.0, -24.0, 24.0);
+            self.bands[band]
+                .static_gain_smoother
+                .set_target(sanitize(gain_db, 0.0, -24.0, 24.0));
         }
     }
 
@@ -501,12 +525,14 @@ impl DynamicEq {
         key_left: f32,
         key_right: f32,
     ) -> (f32, f32) {
-        let mut l = main_left;
-        let mut r = main_right;
+        let mut l = sanitize_sample(main_left);
+        let mut r = sanitize_sample(main_right);
+        let kl = sanitize_sample(key_left);
+        let kr = sanitize_sample(key_right);
         for band in self.bands.iter_mut().take(self.band_count) {
-            (l, r) = band.process_stereo(self.sample_rate, l, r, key_left, key_right);
+            (l, r) = band.process_stereo(self.sample_rate, l, r, kl, kr);
         }
-        (l, r)
+        (sanitize_sample(l), sanitize_sample(r))
     }
 
     /// Process one mono sample.
@@ -661,5 +687,20 @@ mod tests {
 
         eq.reset();
         assert_eq!(eq.band_dynamic_gain_db(0), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut eq = DynamicEq::new(48_000.0, 4);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = eq.process_sample(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

@@ -17,4 +17,4 @@ pub use hermite_interpolator::HermiteInterpolator;
 pub use parameter_smoother::ParameterSmoother;
 pub use rand_utils::{random_f32, random_f32_range, random_i32, random_range, random_sign};
 pub use resampler::HermiteResampler;
-pub use stereo::StereoStage;
+pub use stereo::{MonoToStereo, StereoStage, StereoToMono};

@@ -515,4 +515,24 @@ mod tests {
             assert!(s.is_finite() && x >= 0.0 && x <= 1.0 && y >= 0.0 && y <= 1.0);
         }
     }
+
+    #[test]
+    fn silence_extreme_nan_and_randomized_stress_stay_finite() {
+        let mut osc = VectorMorphOscillator::new(48_000.0);
+        osc.set_frequency(f32::NAN);
+        osc.set_xy(f32::INFINITY, f32::NEG_INFINITY);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            if i % 256 == 0 {
+                osc.set_frequency(30.0 + r * 4000.0);
+                osc.set_xy(r, 1.0 - r);
+            }
+            let s = osc.next_sample();
+            assert!(s.is_finite() && s.abs() < 16.0, "unstable at {i}: {s}");
+        }
+    }
 }

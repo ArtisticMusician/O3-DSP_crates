@@ -1,3 +1,4 @@
+use crate::synthesis::utils::ParameterSmoother;
 use crate::TWO_PI;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum Waveform {
 pub struct TableOscillator {
     phase: f32,
     phase_increment: f32,
+    freq_smoother: ParameterSmoother,
     sample_rate: f32,
 }
 
@@ -21,12 +23,18 @@ impl TableOscillator {
         Self {
             phase: 0.0,
             phase_increment: 0.0,
+            freq_smoother: ParameterSmoother::new(sample_rate, 10.0, 0.0),
             sample_rate,
         }
     }
 
     pub fn set_frequency(&mut self, frequency: f32) {
-        self.phase_increment = (frequency / self.sample_rate).clamp(0.0, 0.5);
+        if self.phase == 0.0 && self.phase_increment == 0.0 {
+            self.freq_smoother.reset(frequency);
+            self.phase_increment = (self.freq_smoother.current_value() / self.sample_rate).clamp(0.0, 0.5);
+        } else {
+            self.freq_smoother.set_target(frequency);
+        }
     }
 
     /// PolyBLEP residual correction utility to damp discontinuities.
@@ -47,6 +55,10 @@ impl TableOscillator {
     /// Render the next sample cleanly. Real-time safe.
     #[inline(always)]
     pub fn next_sample(&mut self, wave_type: Waveform) -> f32 {
+        if self.freq_smoother.is_smoothing() {
+            let f = self.freq_smoother.process_sample();
+            self.phase_increment = (f / self.sample_rate).clamp(0.0, 0.5);
+        }
         let output = match wave_type {
             Waveform::Sine => (self.phase * TWO_PI).sin(),
             Waveform::Sawtooth => {
@@ -80,5 +92,25 @@ impl TableOscillator {
         }
 
         output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frequency_glides_smoothly_and_stays_finite() {
+        let mut osc = TableOscillator::new(48_000.0);
+        osc.set_frequency(440.0);
+        for _ in 0..4_800 {
+            let y = osc.next_sample(Waveform::Sawtooth);
+            assert!(y.is_finite());
+        }
+        osc.set_frequency(880.0);
+        for _ in 0..4_800 {
+            let y = osc.next_sample(Waveform::Square);
+            assert!(y.is_finite());
+        }
     }
 }

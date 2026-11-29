@@ -19,7 +19,7 @@
 //! - **Standalone percussive synthesis** via [`LowPassGate::strike`] /
 //!   [`LowPassGate::ping`] and [`LowPassGate::next_sample`].
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::PI;
 
 #[inline(always)]
@@ -93,16 +93,16 @@ pub struct LowPassGate {
     // Control inputs
     gate_high: bool,
     cv_input: f32,
-    offset: f32,
+    offset_smoother: ParameterSmoother,
     ping_impulse: f32,
     ping_decay_coef: f32,
 
     // Filter & VCA parameters
-    min_cutoff_hz: f32,
-    max_cutoff_hz: f32,
-    resonance: f32,
+    min_cutoff_smoother: ParameterSmoother,
+    max_cutoff_smoother: ParameterSmoother,
+    resonance_smoother: ParameterSmoother,
     resonance_collapse: f32,
-    drive: f32,
+    drive_smoother: ParameterSmoother,
     current_cutoff_hz: f32,
 
     // 2-pole TPT / ZDF SVF integrator states
@@ -133,14 +133,14 @@ impl LowPassGate {
             vactrol_level: 0.0,
             gate_high: false,
             cv_input: 0.0,
-            offset: 0.0,
+            offset_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             ping_impulse: 0.0,
             ping_decay_coef: (-1.0 / (0.00035 * sr)).exp(),
-            min_cutoff_hz: 35.0,
-            max_cutoff_hz: (14_000.0_f32).min(sr * 0.45),
-            resonance: 0.45,
+            min_cutoff_smoother: ParameterSmoother::new(sr, 15.0, 35.0),
+            max_cutoff_smoother: ParameterSmoother::new(sr, 15.0, (14_000.0_f32).min(sr * 0.45)),
+            resonance_smoother: ParameterSmoother::new(sr, 15.0, 0.45),
             resonance_collapse: 0.88,
-            drive: 1.0,
+            drive_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
             current_cutoff_hz: 35.0,
             ic1eq: 0.0,
             ic2eq: 0.0,
@@ -188,13 +188,14 @@ impl LowPassGate {
         let nyquist = self.sample_rate * 0.45;
         let lo = sanitize(min_hz, 35.0, 10.0, nyquist * 0.9);
         let hi = sanitize(max_hz, 14_000.0, lo + 10.0, nyquist);
-        self.min_cutoff_hz = lo;
-        self.max_cutoff_hz = hi;
+        self.min_cutoff_smoother.set_target(lo);
+        self.max_cutoff_smoother.set_target(hi);
     }
 
     /// Set filter resonance (`0.0..=0.98`, where higher values approach self-oscillation).
     pub fn set_resonance(&mut self, resonance: f32) {
-        self.resonance = sanitize(resonance, 0.45, 0.0, 0.98);
+        self.resonance_smoother
+            .set_target(sanitize(resonance, 0.45, 0.0, 0.98));
     }
 
     /// Set how strongly resonance collapses as the gate closes (`0.0..=1.0`).
@@ -204,12 +205,14 @@ impl LowPassGate {
 
     /// Set input drive into the resonant filter core (`0.25..=6.0`).
     pub fn set_drive(&mut self, drive: f32) {
-        self.drive = sanitize(drive, 1.0, 0.25, 6.0);
+        self.drive_smoother
+            .set_target(sanitize(drive, 1.0, 0.25, 6.0));
     }
 
     /// Set baseline vactrol offset / bleed (`0.0..=1.0`).
     pub fn set_offset(&mut self, offset: f32) {
-        self.offset = sanitize(offset, 0.0, 0.0, 1.0);
+        self.offset_smoother
+            .set_target(sanitize(offset, 0.0, 0.0, 1.0));
     }
 
     /// Set continuous external CV target (`0.0..=1.0`).
@@ -254,13 +257,18 @@ impl LowPassGate {
 
     /// Clear all vactrol and filter integrator states.
     pub fn reset(&mut self) {
+        self.offset_smoother.snap();
+        self.min_cutoff_smoother.snap();
+        self.max_cutoff_smoother.snap();
+        self.resonance_smoother.snap();
+        self.drive_smoother.snap();
         self.vactrol_fast = 0.0;
         self.vactrol_slow = 0.0;
         self.vactrol_level = 0.0;
         self.ping_impulse = 0.0;
         self.ic1eq = 0.0;
         self.ic2eq = 0.0;
-        self.current_cutoff_hz = self.min_cutoff_hz;
+        self.current_cutoff_hz = self.min_cutoff_smoother.current_value();
     }
 
     fn update_vactrol_coeffs(&mut self) {
@@ -275,9 +283,9 @@ impl LowPassGate {
     }
 
     #[inline(always)]
-    fn step_vactrol(&mut self, ext_cv: f32) -> f32 {
+    fn step_vactrol(&mut self, ext_cv: f32, offset: f32) -> f32 {
         let gate_cv = if self.gate_high { 1.0 } else { 0.0 };
-        let target = (self.offset + ext_cv.max(gate_cv)).min(1.0);
+        let target = (offset + ext_cv.max(gate_cv)).min(1.0);
 
         if target > self.vactrol_fast {
             self.vactrol_fast += (target - self.vactrol_fast) * self.attack_coef;
@@ -305,7 +313,13 @@ impl LowPassGate {
 
     #[inline(always)]
     fn process_core(&mut self, input: f32, ext_cv: f32) -> f32 {
-        let level = self.step_vactrol(ext_cv);
+        let offset = self.offset_smoother.process_sample();
+        let min_cutoff_hz = self.min_cutoff_smoother.process_sample();
+        let max_cutoff_hz = self.max_cutoff_smoother.process_sample().max(min_cutoff_hz + 1.0);
+        let resonance = self.resonance_smoother.process_sample();
+        let drive = self.drive_smoother.process_sample();
+
+        let level = self.step_vactrol(ext_cv, offset);
 
         // Consume any active ping transient
         let ping = self.ping_impulse;
@@ -314,8 +328,8 @@ impl LowPassGate {
         let x = sanitize_sample(input) + ping;
 
         // Exponential cutoff curve from min_cutoff_hz to max_cutoff_hz
-        let ratio = (self.max_cutoff_hz / self.min_cutoff_hz).max(1.0);
-        let cutoff = (self.min_cutoff_hz * ratio.powf(level))
+        let ratio = (max_cutoff_hz / min_cutoff_hz).max(1.0);
+        let cutoff = (min_cutoff_hz * ratio.powf(level))
             .clamp(10.0, self.sample_rate * 0.45);
         self.current_cutoff_hz = cutoff;
 
@@ -332,7 +346,7 @@ impl LowPassGate {
 
         // Collapsing resonance: as vactrol closes, Q smoothly drops toward heavily damped (~0.55)
         let collapse_factor = 1.0 - self.resonance_collapse * (1.0 - level.powf(0.75));
-        let eff_res = (self.resonance * collapse_factor).clamp(0.0, 0.96);
+        let eff_res = (resonance * collapse_factor).clamp(0.0, 0.96);
         // Map resonance [0..0.96] -> SVF damping k = 2 - 2*res in [2.0..0.08]
         let k = (2.0 * (1.0 - eff_res)).max(0.06);
 
@@ -342,7 +356,7 @@ impl LowPassGate {
         let a3 = g * a2;
 
         // Soft-saturate input drive & bandpass state slightly for warm Buchla character
-        let driven = (x * self.drive).tanh() / self.drive.max(1.0);
+        let driven = (x * drive).tanh() / drive.max(1.0);
         let v3 = driven - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;

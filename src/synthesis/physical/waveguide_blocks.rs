@@ -635,4 +635,19 @@ mod tests {
             assert!(y.is_finite() && y.abs() < 5.0);
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut wg = WaveguideExcitationBlocks::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let y = wg.process_sample(x);
+            assert!(y.is_finite() && y.abs() < 16.0);
+        }
+    }
 }

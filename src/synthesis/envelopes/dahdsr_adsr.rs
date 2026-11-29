@@ -1,3 +1,5 @@
+use crate::synthesis::utils::ParameterSmoother;
+
 /// Below this level the envelope is treated as silent: -80 dBFS, inaudible against any programme.
 const RELEASE_FLOOR: f32 = 1e-4;
 
@@ -22,6 +24,7 @@ pub struct AdsrEnvelope {
     decay_coef: f32,
     release_coef: f32,
     sustain_level: f32,
+    sustain_smoother: ParameterSmoother,
 
     // Cached target phase durations in total samples
     attack_samples: u32,
@@ -42,6 +45,7 @@ impl AdsrEnvelope {
             decay_coef: 0.0,
             release_coef: 0.0,
             sustain_level: 0.7,
+            sustain_smoother: ParameterSmoother::new(sample_rate, 10.0, 0.7),
             attack_samples: 0,
             decay_samples: 0,
             release_samples: 0,
@@ -59,7 +63,9 @@ impl AdsrEnvelope {
         sustain_lvl: f32,
         release_sec: f32,
     ) {
-        self.sustain_level = sustain_lvl.clamp(0.0, 1.0);
+        let s = sustain_lvl.clamp(0.0, 1.0);
+        self.sustain_level = s;
+        self.sustain_smoother.set_target(s);
 
         // Pre-calculate natural capacitor exponential mapping coefficients
         self.attack_coef = if attack_sec > 0.0 {
@@ -129,6 +135,7 @@ impl AdsrEnvelope {
 
     /// Triggers gate note on. Parameter-free and real-time safe.
     pub fn gate_on(&mut self) {
+        self.sustain_smoother.snap();
         self.stage = AdsrStage::Attack;
         self.stage_samples = self.attack_samples;
     }
@@ -159,17 +166,20 @@ impl AdsrEnvelope {
                 }
             }
             AdsrStage::Decay => {
-                self.current_level += (self.sustain_level - self.current_level) * self.decay_coef;
+                let s = self.sustain_smoother.process_sample();
+                self.current_level += (s - self.current_level) * self.decay_coef;
                 self.stage_samples = self.stage_samples.saturating_sub(1);
 
                 if self.stage_samples == 0 {
-                    self.current_level = self.sustain_level;
+                    self.current_level = s;
+                    self.sustain_smoother.reset(self.current_level);
+                    self.sustain_smoother.set_target(self.sustain_level);
                     self.stage = AdsrStage::Sustain;
                 }
             }
             AdsrStage::Sustain => {
                 // Smoothly tracks changes to sustain level parameter during sustain state
-                self.current_level = self.sustain_level;
+                self.current_level = self.sustain_smoother.process_sample();
             }
             AdsrStage::Release => {
                 self.current_level += (0.0 - self.current_level) * self.release_coef;

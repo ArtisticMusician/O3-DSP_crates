@@ -500,4 +500,23 @@ mod tests {
             assert!(f.iter().all(|v| v.is_finite()));
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut panner = ObjectSpatialPanner::new(48_000.0, SpeakerLayout::Atmos714);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..2_048 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            if i % 256 == 0 {
+                panner.set_azimuth_deg(r * 180.0);
+                panner.set_elevation_deg(r * 90.0);
+            }
+            let x = if i % 251 == 7 { f32::NAN } else { r };
+            let f = panner.process_frame(x);
+            assert!(f.iter().all(|v| v.is_finite()));
+        }
+    }
 }

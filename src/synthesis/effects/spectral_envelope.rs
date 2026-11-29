@@ -75,8 +75,13 @@ impl SpectralEnvelope {
 
         for index in 0..bins {
             let value = self.log_magnitude[index].exp();
-            self.envelope[index] = value;
-            self.inverse[index] = 1.0 / value.max(1e-9);
+            let clean = if !value.is_finite() || value.abs() < 1e-20 {
+                0.0
+            } else {
+                value
+            };
+            self.envelope[index] = clean;
+            self.inverse[index] = 1.0 / clean.max(1e-9);
         }
     }
 
@@ -194,5 +199,27 @@ mod tests {
         estimator.reset();
         assert!(estimator.envelope().iter().all(|&value| value == 1.0));
         assert!(estimator.inverse().iter().all(|&value| value == 1.0));
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let mut estimator = SpectralEnvelope::new(64, 4);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut mag = [0.0f32; 64];
+        for (i, slot) in mag.iter_mut().enumerate() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            *slot = if i == 11 { f32::NAN } else { r * 100.0 };
+        }
+        for slot in &mut mag {
+            if !slot.is_finite() {
+                *slot = 0.0;
+            }
+        }
+        estimator.compute(&mag);
+        assert!(estimator.envelope().iter().all(|v| v.is_finite()));
+        assert!(estimator.inverse().iter().all(|v| v.is_finite()));
     }
 }

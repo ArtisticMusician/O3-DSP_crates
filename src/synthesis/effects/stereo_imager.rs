@@ -19,6 +19,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Real-time, zero-allocation 3-band stereo imager with mono compatibility.
 #[derive(Debug, Clone)]
 pub struct StereoImager {
@@ -174,6 +184,8 @@ impl StereoImager {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let w0 = if self.bass_mono {
             let _ = self.widths[0].process_sample();
             0.0
@@ -207,9 +219,9 @@ impl StereoImager {
 
         // Update correlation meter on processed stereo image
         let c = self.corr_coef;
-        self.pow_ll = c * self.pow_ll + (1.0 - c) * (out_l * out_l);
-        self.pow_rr = c * self.pow_rr + (1.0 - c) * (out_r * out_r);
-        self.pow_lr = c * self.pow_lr + (1.0 - c) * (out_l * out_r);
+        self.pow_ll = flush_denormal(c * self.pow_ll + (1.0 - c) * (out_l * out_l));
+        self.pow_rr = flush_denormal(c * self.pow_rr + (1.0 - c) * (out_r * out_r));
+        self.pow_lr = flush_denormal(c * self.pow_lr + (1.0 - c) * (out_l * out_r));
 
         let denom = (self.pow_ll * self.pow_rr).sqrt();
         self.correlation = if denom > 1e-12 {
@@ -231,7 +243,8 @@ impl StereoImager {
             } else {
                 self.safety_release_coef
             };
-            self.side_safety_gain = sc * self.side_safety_gain + (1.0 - sc) * target_safety;
+            self.side_safety_gain =
+                flush_denormal(sc * self.side_safety_gain + (1.0 - sc) * target_safety);
         } else {
             self.side_safety_gain = 1.0;
         }
@@ -244,11 +257,11 @@ impl StereoImager {
         }
 
         if self.mono_check {
-            let mono = (out_l + out_r) * 0.5 * out_gain;
+            let mono = sanitize_sample((out_l + out_r) * 0.5 * out_gain);
             return (mono, mono);
         }
 
-        (out_l * out_gain, out_r * out_gain)
+        (sanitize_sample(out_l * out_gain), sanitize_sample(out_r * out_gain))
     }
 
     /// Process a stereo block in place.
@@ -394,5 +407,20 @@ mod tests {
 
         imager.reset();
         assert_eq!(imager.correlation(), 1.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut imager = StereoImager::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = imager.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

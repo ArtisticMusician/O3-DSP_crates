@@ -14,7 +14,7 @@
 //! - **Zero heap allocations**: All particle states, weights, log-weights, CDFs, and
 //!   resampling scratch buffers live in fixed-size stack arrays `[f32; NUM_PARTICLES]`.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 #[inline(always)]
 fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
@@ -72,7 +72,7 @@ pub struct ParticleAudioFilter<const NUM_PARTICLES: usize = 64> {
     velocity_damping: f32,
     resample_threshold: f32,
     roughening: f32,
-    mix: f32,
+    mix_smoother: ParameterSmoother,
 
     mode: ParticleEstimateMode,
     rng_state: u64,
@@ -118,7 +118,7 @@ impl<const NUM_PARTICLES: usize> ParticleAudioFilter<NUM_PARTICLES> {
             velocity_damping: 0.75,
             resample_threshold: 0.5,
             roughening: 0.05,
-            mix: 1.0,
+            mix_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
             mode: ParticleEstimateMode::WeightedMean,
             rng_state: seed,
             initial_seed: seed,
@@ -165,7 +165,7 @@ impl<const NUM_PARTICLES: usize> ParticleAudioFilter<NUM_PARTICLES> {
 
     /// Set dry/wet mix (`0.0..=1.0`).
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = sanitize(mix, 1.0, 0.0, 1.0);
+        self.mix_smoother.set_target(sanitize(mix, 1.0, 0.0, 1.0));
     }
 
     /// Set deterministic PRNG seed (non-zero; `0` is mapped to a fixed non-zero constant).
@@ -181,6 +181,7 @@ impl<const NUM_PARTICLES: usize> ParticleAudioFilter<NUM_PARTICLES> {
 
     /// Reset particles, weights, and PRNG to initial deterministic state.
     pub fn reset(&mut self) {
+        self.mix_smoother.snap();
         let inv_n = 1.0 / NUM_PARTICLES as f32;
         let log_inv_n = inv_n.ln();
         self.particles_x = [0.0; NUM_PARTICLES];
@@ -377,7 +378,8 @@ impl<const NUM_PARTICLES: usize> ParticleAudioFilter<NUM_PARTICLES> {
             ParticleEstimateMode::SwarmSpread => self.last_variance.sqrt(),
         };
 
-        flush_denormal(z + self.mix * (wet - z))
+        let mix = self.mix_smoother.process_sample();
+        flush_denormal(z + mix * (wet - z))
     }
 }
 

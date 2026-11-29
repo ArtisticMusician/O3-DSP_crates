@@ -1,10 +1,12 @@
+use crate::synthesis::utils::ParameterSmoother;
+
 #[derive(Clone, Debug)]
 pub struct SslGlueCompressor {
     sample_rate: f32,
 
     threshold_db: f32,
     ratio_slope: f32,
-    makeup_gain_db: f32,
+    makeup_smoother: ParameterSmoother,
     knee_half_db: f32,
     knee_inv: f32,
     auto_release: bool,
@@ -28,7 +30,7 @@ impl SslGlueCompressor {
             sample_rate,
             threshold_db: 0.0,
             ratio_slope: 0.75,
-            makeup_gain_db: 0.0,
+            makeup_smoother: ParameterSmoother::new(sample_rate, 10.0, 0.0),
             knee_half_db: 2.0,
             knee_inv: 0.125,
             auto_release: false,
@@ -61,7 +63,7 @@ impl SslGlueCompressor {
     }
 
     pub fn set_makeup_gain(&mut self, gain_db: f32) {
-        self.makeup_gain_db = gain_db;
+        self.makeup_smoother.set_target(gain_db);
     }
 
     pub fn set_knee_width(&mut self, knee_db: f32) {
@@ -158,9 +160,30 @@ impl SslGlueCompressor {
             }
         }
 
-        let final_gain_db = -self.envelope_db + self.makeup_gain_db;
+        let makeup_db = self.makeup_smoother.process_sample();
+        let final_gain_db = -self.envelope_db + makeup_db;
         let final_gain_lin = Self::db2lin(final_gain_db);
 
         (left * final_gain_lin, right * final_gain_lin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makeup_gain_ramps_smoothly_and_stays_finite() {
+        let mut comp = SslGlueCompressor::new(48_000.0);
+        comp.set_makeup_gain(12.0);
+        let (l0, _) = comp.process_sample(0.1, 0.1);
+        let mut last = l0;
+        for _ in 0..4_800 {
+            let (l, r) = comp.process_sample(0.1, 0.1);
+            assert!(l.is_finite() && r.is_finite());
+            last = l;
+        }
+        assert!(l0 < 0.12, "first sample should not jump immediately: {l0}");
+        assert!(last > 0.35, "makeup gain should converge near +12 dB: {last}");
     }
 }

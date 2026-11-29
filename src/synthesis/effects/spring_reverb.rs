@@ -23,6 +23,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 #[derive(Debug, Clone)]
 struct SpringUnit {
     buf: Vec<f32>,
@@ -103,7 +113,7 @@ impl SpringUnit {
         let mut dispersed = delayed;
         for i in 0..DISPERSION_STAGES {
             let x = dispersed;
-            let y = ap_coeff * (x - self.ap_y1[i]) + self.ap_x1[i];
+            let y = flush_denormal(ap_coeff * (x - self.ap_y1[i]) + self.ap_x1[i]);
             self.ap_x1[i] = x;
             self.ap_y1[i] = y;
             dispersed = y;
@@ -117,10 +127,10 @@ impl SpringUnit {
             filtered
         };
 
-        self.buf[self.write] = input + saturated * fb;
+        self.buf[self.write] = flush_denormal(input + saturated * fb);
         self.write = (self.write + 1) & self.mask;
-        self.last_out = saturated;
-        saturated
+        self.last_out = flush_denormal(saturated);
+        self.last_out
     }
 }
 
@@ -219,6 +229,8 @@ impl SpringReverb {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let fb = self.decay.process_sample();
         let width = self.width.process_sample();
         let mix = self.mix.process_sample();
@@ -249,8 +261,8 @@ impl SpringReverb {
         let wet_r = frame.mid - frame.side * width;
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
@@ -353,5 +365,20 @@ mod tests {
 
         spring.reset();
         assert_eq!(spring.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut spring = SpringReverb::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = spring.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

@@ -19,6 +19,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 #[derive(Debug, Clone)]
 struct DiffDelay {
     buf: Vec<f32>,
@@ -198,6 +208,12 @@ impl DiffusionNetwork {
     /// Process a 4-channel vector directly through the unitary diffusion cascade.
     #[inline]
     pub fn process_quad(&mut self, input: [f32; 4]) -> [f32; 4] {
+        let input = [
+            sanitize_sample(input[0]),
+            sanitize_sample(input[1]),
+            sanitize_sample(input[2]),
+            sanitize_sample(input[3]),
+        ];
         let size = self.size.process_sample();
         let mix = self.mix.process_sample();
         let mut x = input;
@@ -205,10 +221,10 @@ impl DiffusionNetwork {
             x = stage.process(x, size);
         }
         [
-            input[0] * (1.0 - mix) + x[0] * mix,
-            input[1] * (1.0 - mix) + x[1] * mix,
-            input[2] * (1.0 - mix) + x[2] * mix,
-            input[3] * (1.0 - mix) + x[3] * mix,
+            flush_denormal(input[0] * (1.0 - mix) + x[0] * mix),
+            flush_denormal(input[1] * (1.0 - mix) + x[1] * mix),
+            flush_denormal(input[2] * (1.0 - mix) + x[2] * mix),
+            flush_denormal(input[3] * (1.0 - mix) + x[3] * mix),
         ]
     }
 
@@ -291,5 +307,20 @@ mod tests {
 
         diff.reset();
         assert_eq!(diff.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut diff = DiffusionNetwork::new(48_000.0, 4);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = diff.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

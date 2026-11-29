@@ -23,6 +23,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// Spatial profile of the hammer strike applied to the mechanical ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HammerShape {
@@ -228,10 +237,12 @@ impl ScannedSynth {
             let center_force = -c * self.pos[i];
             let acc = (spring_force + center_force) / m;
 
-            self.vel[i] = ((self.vel[i] + acc) * (1.0 - d)).clamp(-4.0, 4.0);
+            let v = ((self.vel[i] + acc) * (1.0 - d)).clamp(-4.0, 4.0);
+            self.vel[i] = flush_denormal(v);
         }
         for i in 0..n {
-            self.pos[i] = (self.pos[i] + self.vel[i]).clamp(-4.0, 4.0);
+            let p = (self.pos[i] + self.vel[i]).clamp(-4.0, 4.0);
+            self.pos[i] = flush_denormal(p);
         }
     }
 
@@ -345,5 +356,30 @@ mod tests {
         }
         let mean = (sum / 48_000.0).abs();
         assert!(mean < 0.05, "residual DC too large: {mean}");
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let sr = 48_000.0;
+        let mut synth = ScannedSynth::new(sr, 48);
+        synth.set_frequency(f32::NAN);
+        synth.set_stiffness(f32::INFINITY);
+        synth.set_centering(f32::NEG_INFINITY);
+        synth.set_damping(f32::NAN);
+        synth.strike(f32::NAN, f32::INFINITY, f32::NAN, HammerShape::Gaussian);
+
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            if i % 512 == 0 {
+                synth.set_frequency(40.0 + r * 2000.0);
+                synth.strike(r, 0.1 + r * 0.4, 0.2 + r * 0.8, HammerShape::Impulse);
+            }
+            let s = synth.next_sample();
+            assert!(s.is_finite() && s.abs() < 16.0, "unstable at {i}: {s}");
+        }
     }
 }

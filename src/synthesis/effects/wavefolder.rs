@@ -1,4 +1,4 @@
-use crate::synthesis::utils::ParameterSmoother;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 /// How hard `fold_amount == 1.0` drives the signal into the folder.
 const MAX_DRIVE: f32 = 8.0;
@@ -126,6 +126,17 @@ fn fold(waveform: WavefolderType, x: f32) -> f32 {
             let wrap = x - x.floor();
             2.0 * wrap - 1.0
         }
+    }
+}
+
+impl Processor for Wavefolder {
+    #[inline(always)]
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        self.process_sample(sample)
+    }
+
+    fn process_block(&mut self, buffer: &mut [f32]) {
+        Wavefolder::process_block(self, buffer);
     }
 }
 

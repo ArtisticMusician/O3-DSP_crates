@@ -19,6 +19,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// Twelve equal-temperament pitch classes (`C = 0` .. `B = 11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(usize)]
@@ -443,10 +452,13 @@ impl ChordKeyEstimator {
         normalize_l2(&mut frame_chroma);
 
         for i in 0..12 {
-            self.chroma_short[i] =
-                self.short_alpha * self.chroma_short[i] + (1.0 - self.short_alpha) * frame_chroma[i];
-            self.chroma_long[i] =
-                self.long_alpha * self.chroma_long[i] + (1.0 - self.long_alpha) * frame_chroma[i];
+            self.chroma_short[i] = flush_denormal(
+                self.short_alpha * self.chroma_short[i]
+                    + (1.0 - self.short_alpha) * frame_chroma[i],
+            );
+            self.chroma_long[i] = flush_denormal(
+                self.long_alpha * self.chroma_long[i] + (1.0 - self.long_alpha) * frame_chroma[i],
+            );
         }
 
         let mut short_norm = self.chroma_short;
@@ -590,6 +602,22 @@ mod tests {
         est.set_silence_threshold_db(f32::INFINITY);
         for i in 0..8192 {
             let x = if i % 2 == 0 { f32::NAN } else { f32::INFINITY };
+            est.process_sample(x);
+        }
+        assert!(est.current_chord().confidence.is_finite());
+        assert!(est.current_key().confidence.is_finite());
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut est = ChordKeyEstimator::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
             est.process_sample(x);
         }
         assert!(est.current_chord().confidence.is_finite());

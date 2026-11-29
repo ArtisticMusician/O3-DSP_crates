@@ -26,6 +26,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct HeadShadowFilter {
     x1: f32,
@@ -72,8 +82,8 @@ impl PinnaSvf {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         v0 + m1 * v1
     }
 
@@ -96,8 +106,8 @@ impl PinnaSvf {
         let v3 = v0 - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         m0 * v0 + m1 * v1 + m2 * v2
     }
 
@@ -277,13 +287,13 @@ impl BinauralPanner {
         }
 
         let atten = 1.0 / dist;
-        (out_l * atten, out_r * atten)
+        (sanitize_sample(out_l * atten), sanitize_sample(out_r * atten))
     }
 
     /// Sum a stereo pair to mono and position it in 3D binaural space.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
-        self.process_mono((left + right) * 0.5)
+        self.process_mono((sanitize_sample(left) + sanitize_sample(right)) * 0.5)
     }
 
     /// Process a mono input slice into separate binaural left/right output slices.
@@ -411,5 +421,20 @@ mod tests {
 
         panner.reset();
         assert_eq!(panner.process_mono(0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut panner = BinauralPanner::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = panner.process_mono(x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

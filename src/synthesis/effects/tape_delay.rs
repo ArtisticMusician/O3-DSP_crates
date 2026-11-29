@@ -20,6 +20,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Real-time, zero-allocation 3-head magnetic tape delay.
 #[derive(Debug, Clone)]
 pub struct TapeDelay {
@@ -173,6 +183,8 @@ impl TapeDelay {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let base_ms = self.delay_ms.process_sample();
         let fb = self.feedback.process_sample();
         let mix = self.mix.process_sample();
@@ -219,13 +231,13 @@ impl TapeDelay {
         let sat_l = (self.dc_l.process(self.lp_l.process(fb_src_l)) * fb * self.drive).tanh() * norm_drive;
         let sat_r = (self.dc_r.process(self.lp_r.process(fb_src_r)) * fb * self.drive).tanh() * norm_drive;
 
-        self.buf_l[self.write_idx] = left + sat_l;
-        self.buf_r[self.write_idx] = right + sat_r;
+        self.buf_l[self.write_idx] = flush_denormal(left + sat_l);
+        self.buf_r[self.write_idx] = flush_denormal(right + sat_r);
         self.write_idx = (self.write_idx + 1) & self.mask;
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
@@ -332,5 +344,20 @@ mod tests {
 
         tape.reset();
         assert_eq!(tape.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut tape = TapeDelay::new(48_000.0, 250.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = tape.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

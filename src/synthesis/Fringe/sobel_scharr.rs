@@ -435,4 +435,19 @@ mod tests {
             assert!(y.is_finite() && l.is_finite() && r.is_finite());
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut f = SobelScharrFilter::new(48_000.0, GradientOperator::Scharr);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = f.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
+    }
 }

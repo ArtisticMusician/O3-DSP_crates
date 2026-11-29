@@ -20,6 +20,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 #[derive(Debug, Clone)]
 struct DelayTapLine {
     buf: Vec<f32>,
@@ -47,7 +57,7 @@ impl DelayTapLine {
 
     #[inline(always)]
     fn push(&mut self, x: f32) {
-        self.buf[self.write] = x;
+        self.buf[self.write] = flush_denormal(x);
         self.write = (self.write + 1) & self.mask;
     }
 
@@ -87,7 +97,7 @@ impl FixedAllpass {
     fn process(&mut self, x: f32, gain: f32) -> f32 {
         let read_idx = (self.write + self.buf.len() - self.delay) & self.mask;
         let delayed = self.buf[read_idx];
-        let v = x - gain * delayed;
+        let v = flush_denormal(x - gain * delayed);
         self.buf[self.write] = v;
         self.write = (self.write + 1) & self.mask;
         delayed + gain * v
@@ -318,6 +328,8 @@ impl PlateReverb {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let decay = self.decay.process_sample();
         let damp = self.damping.process_sample();
         let mix = self.mix.process_sample();
@@ -330,7 +342,7 @@ impl PlateReverb {
         self.predelay_write = (self.predelay_write + 1) & self.predelay_mask;
 
         // Input bandwidth lowpass
-        self.bw_state += self.bandwidth * (pre - self.bw_state);
+        self.bw_state = flush_denormal(self.bw_state + self.bandwidth * (pre - self.bw_state));
 
         // 4 input allpass diffusers
         let d1 = 0.75 * self.diffusion;
@@ -352,7 +364,7 @@ impl PlateReverb {
         let mut a = self.mod_ap_a.process(x + self.tank_b, dd1, sin_m * exc);
         self.d1_a.push(a);
         a = self.d1_a.read_tap(self.d1_a.len);
-        self.damp_a = (1.0 - damp) * a + damp * self.damp_a;
+        self.damp_a = flush_denormal((1.0 - damp) * a + damp * self.damp_a);
         a = self.dc_a.process(self.damp_a) * decay;
         a = self.ap2_a.process(a, dd2);
         self.d2_a.push(a);
@@ -362,14 +374,14 @@ impl PlateReverb {
         let mut b = self.mod_ap_b.process(x + self.tank_a, dd1, cos_m * exc);
         self.d1_b.push(b);
         b = self.d1_b.read_tap(self.d1_b.len);
-        self.damp_b = (1.0 - damp) * b + damp * self.damp_b;
+        self.damp_b = flush_denormal((1.0 - damp) * b + damp * self.damp_b);
         b = self.dc_b.process(self.damp_b) * decay;
         b = self.ap2_b.process(b, dd2);
         self.d2_b.push(b);
         let out_b = self.d2_b.read_tap(self.d2_b.len) * decay;
 
-        self.tank_a = out_a;
-        self.tank_b = out_b;
+        self.tank_a = flush_denormal(out_a);
+        self.tank_b = flush_denormal(out_b);
 
         // 7-tap decorrelated stereo output
         let wet_l = (self.d1_b.read_tap(self.tap_idx(266))
@@ -391,8 +403,8 @@ impl PlateReverb {
             * 0.35;
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
@@ -503,5 +515,20 @@ mod tests {
 
         plate.reset();
         assert_eq!(plate.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut plate = PlateReverb::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = plate.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

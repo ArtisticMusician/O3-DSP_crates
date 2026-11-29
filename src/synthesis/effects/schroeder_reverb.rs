@@ -1,5 +1,5 @@
 use crate::synthesis::filters::{AllpassBank, BankMode, CombBank};
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 /// Classic Schroeder tank: 4 parallel damped combs → 2 series allpasses.
 ///
@@ -9,7 +9,9 @@ use crate::synthesis::utils::Processor;
 pub struct SchroederReverb {
     combs: CombBank,
     allpasses: AllpassBank,
-    mix: f32,
+    room_size_smoother: ParameterSmoother,
+    damping_smoother: ParameterSmoother,
+    mix_smoother: ParameterSmoother,
     sample_rate: f32,
 }
 
@@ -43,7 +45,9 @@ impl SchroederReverb {
         Self {
             combs,
             allpasses: AllpassBank::new(&ap_specs, BankMode::Series),
-            mix: 0.25,
+            room_size_smoother: ParameterSmoother::new(sample_rate, 20.0, 0.84),
+            damping_smoother: ParameterSmoother::new(sample_rate, 20.0, 0.2),
+            mix_smoother: ParameterSmoother::new(sample_rate, 10.0, 0.25),
             sample_rate,
         }
     }
@@ -51,19 +55,25 @@ impl SchroederReverb {
     /// Room size → comb feedback. 0 = short tank, 1 = long decay (~0.93).
     pub fn set_room_size(&mut self, size: f32) {
         let fb = 0.7 + 0.23 * size.clamp(0.0, 1.0);
-        self.combs.set_feedback_all(fb);
+        self.room_size_smoother.set_target(fb);
     }
 
     /// HF damping in the comb loop. 0 = bright, 1 = dark.
     pub fn set_damping(&mut self, damp: f32) {
-        self.combs.set_damp_all(damp.clamp(0.0, 1.0) * 0.4);
+        self.damping_smoother
+            .set_target(damp.clamp(0.0, 1.0) * 0.4);
     }
 
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = mix.clamp(0.0, 1.0);
+        self.mix_smoother.set_target(mix.clamp(0.0, 1.0));
     }
 
     pub fn clear(&mut self) {
+        self.room_size_smoother.snap();
+        self.damping_smoother.snap();
+        self.mix_smoother.snap();
+        self.combs.set_feedback_all(self.room_size_smoother.current_value());
+        self.combs.set_damp_all(self.damping_smoother.current_value());
         self.combs.clear();
         self.allpasses.clear();
     }
@@ -84,8 +94,17 @@ impl SchroederReverb {
 impl Processor for SchroederReverb {
     #[inline(always)]
     fn process_sample(&mut self, input: f32) -> f32 {
+        if self.room_size_smoother.is_smoothing() {
+            let fb = self.room_size_smoother.process_sample();
+            self.combs.set_feedback_all(fb);
+        }
+        if self.damping_smoother.is_smoothing() {
+            let d = self.damping_smoother.process_sample();
+            self.combs.set_damp_all(d);
+        }
+        let mix = self.mix_smoother.process_sample();
         let tank = self.allpasses.process(self.combs.process(input));
-        input * (1.0 - self.mix) + tank * self.mix
+        input * (1.0 - mix) + tank * mix
     }
 }
 

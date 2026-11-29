@@ -137,8 +137,8 @@ impl SidechainDetector {
     /// polarity-inverted DI - cancel to silence, so the key would be loud but never trigger.
     #[inline]
     pub(crate) fn process_stereo(&mut self, left: f32, right: f32) -> f32 {
-        let mut left_filtered = left;
-        let mut right_filtered = right;
+        let mut left_filtered = if left.is_finite() { left } else { 0.0 };
+        let mut right_filtered = if right.is_finite() { right } else { 0.0 };
         if self.highpass_enabled {
             left_filtered = self.highpass.process(left_filtered);
             right_filtered = self.highpass_right.process(right_filtered);
@@ -153,7 +153,12 @@ impl SidechainDetector {
     /// One-pole RMS and level update.
     #[inline(always)]
     fn integrate(&mut self, power: f32) -> f32 {
-        self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        let next = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        self.rms_state = if !next.is_finite() || next.abs() < 1e-20 {
+            0.0
+        } else {
+            next
+        };
         self.level_db = linear_to_db_approx(self.rms_state.sqrt());
         self.level_db
     }
@@ -261,5 +266,22 @@ mod tests {
         let _ = settle(&mut detector, &sine(440.0, 48_000.0, 4_800, 0.8));
         detector.reset();
         assert!(detector.level_db() < -100.0);
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let mut detector = SidechainDetector::new(48_000.0);
+        detector.set_highpass_hz(f32::NAN);
+        detector.set_lowpass_hz(f32::INFINITY);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let db = detector.process_stereo(x, -x);
+            assert!(db.is_finite());
+        }
     }
 }

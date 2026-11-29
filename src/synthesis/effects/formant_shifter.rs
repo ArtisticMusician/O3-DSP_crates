@@ -215,6 +215,7 @@ impl FormantShifter {
 
 impl Processor for FormantShifter {
     fn process_sample(&mut self, sample: f32) -> f32 {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let shift = self.shift.process_sample();
         let _ = self.engine.push_sample(sample);
         let hop = self.engine.hop();
@@ -228,7 +229,8 @@ impl Processor for FormantShifter {
             let _ = self.engine.synthesize(hop);
         }
 
-        self.engine.pull_output().unwrap_or(0.0)
+        let out = self.engine.pull_output().unwrap_or(0.0);
+        if out.is_finite() { out } else { 0.0 }
     }
 }
 
@@ -446,5 +448,19 @@ mod tests {
         let output = process(&mut shifter, &[0.0; 2_048]);
         assert!(output.iter().all(|sample| *sample == 0.0));
         assert_eq!(shifter.shift(), 1.5);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut shifter = FormantShifter::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(shifter.process_sample(x).is_finite());
+        }
     }
 }

@@ -16,7 +16,7 @@
 //! All tap weights, circular history buffers, and RLS inverse-correlation matrices
 //! (`<= MAX_RLS_TAPS`) are pre-allocated at construction for zero-allocation audio processing.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 /// Default number of adaptive FIR taps.
 pub const DEFAULT_ADAPTIVE_TAPS: usize = 32;
@@ -111,7 +111,7 @@ pub struct AdaptiveCoeffFilter {
     epsilon: f64,
     forgetting_factor: f64,
     max_weight: f64,
-    blend: f32,
+    blend_smoother: ParameterSmoother,
     freeze: bool,
 
     // Pre-allocated FIR weights and circular input history
@@ -160,7 +160,7 @@ impl AdaptiveCoeffFilter {
             epsilon: 1e-4,
             forgetting_factor: 0.995,
             max_weight: 8.0,
-            blend: 1.0,
+            blend_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
             freeze: false,
             weights: vec![0.0; t],
             x_ring: vec![0.0; t],
@@ -222,7 +222,8 @@ impl AdaptiveCoeffFilter {
 
     /// Set blend ratio (`0.0..=1.0`) for [`AdaptiveOutputMode::Blend`].
     pub fn set_blend(&mut self, blend: f32) {
-        self.blend = sanitize(blend, 1.0, 0.0, 1.0);
+        self.blend_smoother
+            .set_target(sanitize(blend, 1.0, 0.0, 1.0));
     }
 
     /// Freeze or unfreeze tap weight adaptation.
@@ -252,6 +253,7 @@ impl AdaptiveCoeffFilter {
 
     /// Clear all delay lines, weights, and RLS state.
     pub fn reset(&mut self) {
+        self.blend_smoother.snap();
         self.x_ring.fill(0.0);
         self.x_write = 0;
         self.ale_ring.fill(0.0);
@@ -392,13 +394,14 @@ impl Processor for AdaptiveCoeffFilter {
         let ref_x = self.ale_ring[read_idx] as f32;
         self.ale_write = (self.ale_write + 1) % ale_len;
 
+        let blend = self.blend_smoother.process_sample();
         let frame = self.process_pair(sample, ref_x);
         match self.output_mode {
             AdaptiveOutputMode::Filtered => frame.output,
             AdaptiveOutputMode::Error => frame.error,
             AdaptiveOutputMode::Blend => {
                 let s = if sample.is_finite() { sample } else { 0.0 };
-                s * (1.0 - self.blend) + frame.output * self.blend
+                s * (1.0 - blend) + frame.output * blend
             }
         }
     }

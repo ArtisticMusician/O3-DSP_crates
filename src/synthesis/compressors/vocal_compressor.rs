@@ -1,9 +1,11 @@
+use crate::synthesis::utils::ParameterSmoother;
+
 #[derive(Clone, Debug)]
 pub struct VocalCompressor {
     sample_rate: f32,
     threshold_db: f32,
     ratio_slope: f32,
-    makeup_gain_lin: f32,
+    makeup_smoother: ParameterSmoother,
     knee_half_db: f32,
     knee_inv: f32,
 
@@ -21,7 +23,7 @@ impl VocalCompressor {
             sample_rate,
             threshold_db: -18.0,
             ratio_slope: 0.5,
-            makeup_gain_lin: 1.0,
+            makeup_smoother: ParameterSmoother::new(sample_rate, 10.0, 1.0),
             knee_half_db: 2.5,
             knee_inv: 0.1,
             rms_coef: 0.0,
@@ -47,7 +49,8 @@ impl VocalCompressor {
     }
 
     pub fn set_makeup_gain(&mut self, gain_db: f32) {
-        self.makeup_gain_lin = (gain_db * 0.11512925).exp();
+        self.makeup_smoother
+            .set_target((gain_db * 0.11512925).exp());
     }
 
     pub fn set_knee_width(&mut self, knee_db: f32) {
@@ -112,8 +115,29 @@ impl VocalCompressor {
 
         let gr_lin = (-self.envelope * 0.11512925).exp();
 
-        let total_gain = gr_lin * self.makeup_gain_lin;
+        let makeup = self.makeup_smoother.process_sample();
+        let total_gain = gr_lin * makeup;
 
         (left * total_gain, right * total_gain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makeup_gain_ramps_smoothly_and_stays_finite() {
+        let mut comp = VocalCompressor::new(48_000.0);
+        comp.set_makeup_gain(12.0);
+        let (l0, _) = comp.process_sample(0.05, 0.05);
+        let mut last = l0;
+        for _ in 0..4_800 {
+            let (l, r) = comp.process_sample(0.05, 0.05);
+            assert!(l.is_finite() && r.is_finite());
+            last = l;
+        }
+        assert!(l0 < 0.06, "first sample should not jump immediately: {l0}");
+        assert!(last > 0.18, "makeup gain should converge near +12 dB: {last}");
     }
 }

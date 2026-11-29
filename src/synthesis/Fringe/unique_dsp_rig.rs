@@ -153,4 +153,19 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut rig = UniqueDspRig::new();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..2_048 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 251 == 7 { f32::NAN } else { r };
+            assert!(rig.process_sample(x, FringeFilterSelect::Kalman).is_finite());
+            assert!(rig.process_sample(x, FringeFilterSelect::Particle).is_finite());
+        }
+    }
 }

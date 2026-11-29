@@ -8,7 +8,7 @@
 //! (`pitch_semitones`) or scaling time (`time_scale`). Falls back smoothly to fixed
 //! unvoiced grain spacing when periodicity confidence is low.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::TAU;
 
 /// Maximum simultaneous active PSOLA synthesis grains.
@@ -90,9 +90,9 @@ pub struct PsolaProcessor {
     pitch_update_interval: usize,
 
     // Synthesis parameters
-    pitch_ratio: f32,
-    time_scale: f32,
-    mix: f32,
+    pitch_ratio_smoother: ParameterSmoother,
+    time_scale_smoother: ParameterSmoother,
+    mix_smoother: ParameterSmoother,
 
     // Synthesis scheduler
     synth_countdown: f32,
@@ -132,9 +132,9 @@ impl PsolaProcessor {
             pitch_override_hz: None,
             pitch_update_countdown: 0,
             pitch_update_interval: 128,
-            pitch_ratio: 1.0,
-            time_scale: 1.0,
-            mix: 1.0,
+            pitch_ratio_smoother: ParameterSmoother::new(sr, 15.0, 1.0),
+            time_scale_smoother: ParameterSmoother::new(sr, 15.0, 1.0),
+            mix_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
             synth_countdown: 0.0,
             read_center_abs: 0.0,
             latency_samples: latency.min(ANALYSIS_BUF_LEN / 2),
@@ -168,12 +168,14 @@ impl PsolaProcessor {
     /// Set pitch shift in semitones (`-12.0..=12.0`).
     pub fn set_pitch_semitones(&mut self, semitones: f32) {
         let st = sanitize(semitones, 0.0, -12.0, 12.0);
-        self.pitch_ratio = 2.0_f32.powf(st / 12.0);
+        self.pitch_ratio_smoother
+            .set_target(2.0_f32.powf(st / 12.0));
     }
 
     /// Set time-scale factor for [`Self::process_time_scale`] (`0.25..=4.0`).
     pub fn set_time_scale(&mut self, scale: f32) {
-        self.time_scale = sanitize(scale, 1.0, 0.25, 4.0);
+        self.time_scale_smoother
+            .set_target(sanitize(scale, 1.0, 0.25, 4.0));
     }
 
     /// Set pitch search range in Hz (`30.0..=1500.0`).
@@ -191,11 +193,14 @@ impl PsolaProcessor {
 
     /// Set wet/dry mix (`0.0..=1.0`).
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = sanitize(mix, 1.0, 0.0, 1.0);
+        self.mix_smoother.set_target(sanitize(mix, 1.0, 0.0, 1.0));
     }
 
     /// Clear all analysis/synthesis buffers and pitch-mark history.
     pub fn reset(&mut self) {
+        self.pitch_ratio_smoother.snap();
+        self.time_scale_smoother.snap();
+        self.mix_smoother.snap();
         self.analysis_buf.fill(0.0);
         self.ola_buf.fill(0.0);
         self.norm_buf.fill(0.0);
@@ -424,7 +429,10 @@ impl PsolaProcessor {
         }
         self.update_pitch_marks();
 
-        let synth_period = (self.detected_period_samples / self.pitch_ratio).clamp(4.0, 2000.0);
+        let pitch_ratio = self.pitch_ratio_smoother.process_sample();
+        let mix = self.mix_smoother.process_sample();
+
+        let synth_period = (self.detected_period_samples / pitch_ratio).clamp(4.0, 2000.0);
         if self.write_abs >= self.latency_samples as u64 && self.synth_countdown <= 0.0 {
             let target_center = self.write_abs - (self.latency_samples as u64 / 2);
             let mark = if self.voicing_confidence > 0.35 {
@@ -449,7 +457,7 @@ impl PsolaProcessor {
         self.norm_buf[slot] = 0.0;
         self.emit_abs += 1;
 
-        dry * (1.0 - self.mix) + wet * self.mix
+        dry * (1.0 - mix) + wet * mix
     }
 
     /// Zero-allocation block time-scaling + pitch-shifting.
@@ -462,7 +470,9 @@ impl PsolaProcessor {
         }
         self.reset();
 
-        let expected_out = ((input.len() as f32 * self.time_scale).round() as usize)
+        let time_scale = self.time_scale_smoother.current_value();
+        let pitch_ratio = self.pitch_ratio_smoother.current_value();
+        let expected_out = ((input.len() as f32 * time_scale).round() as usize)
             .min(output.len())
             .max(1);
 
@@ -480,8 +490,8 @@ impl PsolaProcessor {
             self.update_pitch_marks();
         }
 
-        let synth_period = (self.detected_period_samples / self.pitch_ratio).clamp(4.0, 2000.0);
-        let analysis_advance = (synth_period as f64) / (self.time_scale as f64);
+        let synth_period = (self.detected_period_samples / pitch_ratio).clamp(4.0, 2000.0);
+        let analysis_advance = (synth_period as f64) / (time_scale as f64);
 
         let mut next_synth_pos = self.detected_period_samples as f64;
         self.read_center_abs = self.detected_period_samples as f64;

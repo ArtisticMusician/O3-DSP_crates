@@ -572,4 +572,27 @@ mod tests {
         assert!(guitar > 0.0 && bell > 0.0);
         assert!((guitar - bell).abs() > 1e-2);
     }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let mut inst = WaveguideModalInstrument::new(48_000.0);
+        inst.set_frequency(f32::NAN);
+        inst.set_damping(f32::INFINITY);
+        inst.set_brightness(f32::NEG_INFINITY);
+        inst.pluck(f32::NAN, f32::INFINITY);
+
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            if i % 512 == 0 {
+                inst.set_frequency(55.0 + r * 1200.0);
+                inst.pluck(0.2 + r * 0.8, 0.1 + r * 0.8);
+            }
+            let s = inst.next_sample();
+            assert!(s.is_finite() && s.abs() < 32.0, "unstable at {i}: {s}");
+        }
+    }
 }

@@ -17,6 +17,11 @@ use std::f32::consts::PI;
 
 const HALF_TAPS: usize = 8;
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 /// Compute the 8 positive odd-indexed halfband FIR coefficients (`k = 1, 3, ..., 15`)
 /// using a 4-term Blackman-Harris window over `[-16, +16]`, normalized so their sum
 /// is exactly `0.5` (ensuring unity DC gain and zero Nyquist gain).
@@ -217,6 +222,7 @@ impl Oversampler {
     where
         F: FnMut(f32) -> f32,
     {
+        let input = sanitize_sample(input);
         match self.factor {
             OversamplingFactor::None => f(input),
             OversamplingFactor::X2 => {
@@ -449,6 +455,20 @@ mod tests {
                 let y = os.process_sample(x, |s| s.tanh());
                 assert!(y.is_finite());
             }
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut os = Oversampler::new(OversamplingFactor::X4);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(os.process_sample(x, |s| s.tanh()).is_finite());
         }
     }
 }

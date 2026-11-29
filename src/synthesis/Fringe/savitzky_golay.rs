@@ -18,7 +18,7 @@
 //! [`SavitzkyGolayFilter`] (general zero-allocation analytical least-squares solver for any
 //! odd window `5..=25`, polynomial order `2..=5`, and derivative order `0..=2`).
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 /// Maximum odd window length supported by [`SavitzkyGolayFilter`].
 pub const MAX_SG_WINDOW: usize = 25;
@@ -133,7 +133,7 @@ pub struct SavitzkyGolayFilter {
     poly_order: usize,
     deriv_order: usize,
     write_idx: usize,
-    mix: f32,
+    mix_smoother: ParameterSmoother,
 }
 
 impl Default for SavitzkyGolayFilter {
@@ -161,7 +161,7 @@ impl SavitzkyGolayFilter {
             poly_order: 2,
             deriv_order: 0,
             write_idx: 0,
-            mix: 1.0,
+            mix_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
         };
         filter.set_config(window_size, poly_order, deriv_order);
         filter
@@ -184,11 +184,12 @@ impl SavitzkyGolayFilter {
 
     /// Set dry/wet mix (`0.0..=1.0`), phase-aligned to the center tap.
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = sanitize(mix, 1.0, 0.0, 1.0);
+        self.mix_smoother.set_target(sanitize(mix, 1.0, 0.0, 1.0));
     }
 
-    /// Clear delay history.
+    /// Clear delay history and snap parameter smoothers.
     pub fn reset(&mut self) {
+        self.mix_smoother.snap();
         self.buffer = [0.0; MAX_SG_WINDOW];
         self.write_idx = 0;
     }
@@ -325,7 +326,8 @@ impl SavitzkyGolayFilter {
         }
 
         self.write_idx = (self.write_idx + 1) % w;
-        flush_denormal(center_val + self.mix * (acc - center_val))
+        let mix = self.mix_smoother.process_sample();
+        flush_denormal(center_val + mix * (acc - center_val))
     }
 }
 
@@ -442,6 +444,20 @@ mod tests {
             };
             let y = sg.tick(x);
             assert!(y.is_finite(), "non-finite output at {i}: {y}");
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut sg = SavitzkyGolayFilter::new(9, 3);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(sg.tick(x).is_finite());
         }
     }
 }

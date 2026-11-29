@@ -609,4 +609,23 @@ mod tests {
         }
         assert!(diff > 1.0, "distinct algorithms should produce different waveforms");
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut fm = AdvancedFmSynth::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        fm.note_on(220.0, 0.9);
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            if i % 512 == 0 {
+                fm.set_frequency(55.0 + r * 2000.0);
+                fm.set_feedback(r);
+            }
+            let s = fm.next_sample();
+            assert!(s.is_finite() && s.abs() < 32.0, "unstable at {i}: {s}");
+        }
+    }
 }

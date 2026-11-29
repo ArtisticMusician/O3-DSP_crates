@@ -21,6 +21,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// How dry and wet paths are combined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BlendMode {
@@ -131,6 +141,8 @@ impl StereoParallelBlend {
     where
         F: FnMut(f32, f32) -> (f32, f32),
     {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         self.dry_left[self.write_idx] = left;
         self.dry_right[self.write_idx] = right;
         let read_idx = (self.write_idx + self.dry_left.len() - self.latency_samples) & self.mask;
@@ -139,6 +151,8 @@ impl StereoParallelBlend {
         self.write_idx = (self.write_idx + 1) & self.mask;
 
         let (mut wet_l, mut wet_r) = wet_fn(left, right);
+        wet_l = sanitize_sample(wet_l);
+        wet_r = sanitize_sample(wet_r);
         if self.wet_polarity_invert {
             wet_l = -wet_l;
             wet_r = -wet_r;
@@ -157,12 +171,12 @@ impl StereoParallelBlend {
 
         match self.blend_mode {
             BlendMode::Crossfade => (
-                dry_l * (1.0 - mix) + wet_l * mix,
-                dry_r * (1.0 - mix) + wet_r * mix,
+                sanitize_sample(dry_l * (1.0 - mix) + wet_l * mix),
+                sanitize_sample(dry_r * (1.0 - mix) + wet_r * mix),
             ),
             BlendMode::ConsoleFader => (
-                dry_l * d_gain + wet_l * w_gain,
-                dry_r * d_gain + wet_r * w_gain,
+                sanitize_sample(dry_l * d_gain + wet_l * w_gain),
+                sanitize_sample(dry_r * d_gain + wet_r * w_gain),
             ),
         }
     }
@@ -430,6 +444,8 @@ impl ParallelCompressor {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_sample(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let mix = self.mix.process_sample();
         let d_gain = self.dry_gain.process_sample();
         let w_gain = self.wet_gain.process_sample();
@@ -442,7 +458,9 @@ impl ParallelCompressor {
         };
 
         let power = 0.5 * (key_l * key_l + key_r * key_r);
-        self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        self.rms_state = flush_denormal(
+            self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power,
+        );
         let level_db = linear_to_db_approx(self.rms_state.sqrt());
         let over = level_db - self.threshold_db;
 
@@ -464,7 +482,7 @@ impl ParallelCompressor {
         } else {
             self.release_coef
         };
-        self.envelope_db = coef * self.envelope_db + (1.0 - coef) * target_db;
+        self.envelope_db = flush_denormal(coef * self.envelope_db + (1.0 - coef) * target_db);
 
         let comp_gain = db_to_linear_approx(-self.envelope_db) * self.makeup_linear;
         let mut wet_l = left * comp_gain;
@@ -490,7 +508,10 @@ impl ParallelCompressor {
             ),
         };
 
-        (sum_l * out_gain, sum_r * out_gain)
+        (
+            sanitize_sample(sum_l * out_gain),
+            sanitize_sample(sum_r * out_gain),
+        )
     }
 
     /// Process one mono sample.
@@ -613,5 +634,20 @@ mod tests {
 
         comp.reset();
         assert_eq!(comp.gain_reduction_db(), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut comp = ParallelCompressor::new_york_preset(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = comp.process_sample(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

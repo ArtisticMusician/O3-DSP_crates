@@ -1,5 +1,5 @@
 use crate::synthesis::filters::allpass::AllpassFilter;
-use crate::synthesis::utils::{random_f32, ParameterSmoother};
+use crate::synthesis::utils::{random_f32, ParameterSmoother, Processor};
 use std::f32::consts::TAU;
 
 /// Phaser effect (multi-stage allpass filters).
@@ -159,6 +159,17 @@ impl Phaser {
         for sample in buffer.iter_mut() {
             *sample = self.process_sample(*sample);
         }
+    }
+}
+
+impl Processor for Phaser {
+    #[inline(always)]
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        Phaser::process_sample(self, sample)
+    }
+
+    fn process_block(&mut self, buffer: &mut [f32]) {
+        Phaser::process_block(self, buffer);
     }
 }
 

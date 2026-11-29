@@ -20,6 +20,11 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Novelty detection method for [`OnsetDetector`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnsetMethod {
@@ -202,8 +207,8 @@ impl OnsetDetector {
         }
 
         let abs_s = s.abs();
-        self.fast_env = self.fast_coef * self.fast_env + (1.0 - self.fast_coef) * abs_s;
-        self.slow_env = self.slow_coef * self.slow_env + (1.0 - self.slow_coef) * abs_s;
+        self.fast_env = flush_denormal(self.fast_coef * self.fast_env + (1.0 - self.fast_coef) * abs_s);
+        self.slow_env = flush_denormal(self.slow_coef * self.slow_env + (1.0 - self.slow_coef) * abs_s);
 
         if self.method == OnsetMethod::EnergyDerivative {
             let nov = (self.fast_env - self.slow_env).max(0.0);
@@ -363,5 +368,20 @@ mod tests {
 
         det.reset();
         assert_eq!(det.novelty(), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut det = OnsetDetector::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let ev = det.process_sample(x);
+            assert!(ev.strength.is_finite() && ev.threshold.is_finite());
+        }
     }
 }

@@ -457,4 +457,26 @@ mod tests {
         }
         assert!(diff > 1.0, "pan jitter should produce stereo difference: {diff}");
     }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let sr = 48_000.0;
+        let mut engine = GranularCloudEngine::new(sr, 250.0);
+        engine.set_duration_ms(f32::NAN);
+        engine.set_density_hz(f32::INFINITY);
+        engine.set_pitch_semitones(f32::NEG_INFINITY);
+        engine.set_pan(f32::NAN);
+        engine.set_pan_jitter(f32::INFINITY);
+
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = engine.process_stereo(x);
+            assert!(l.is_finite() && r_out.is_finite() && l.abs() < 32.0 && r_out.abs() < 32.0);
+        }
+    }
 }

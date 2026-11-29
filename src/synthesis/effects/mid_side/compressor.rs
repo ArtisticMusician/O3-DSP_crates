@@ -16,6 +16,7 @@
 
 use super::codec::{MidSideCodec, MidSideFrame};
 use crate::synthesis::math_utils::{db_to_linear_approx, linear_to_db_approx};
+use crate::synthesis::utils::ParameterSmoother;
 
 /// One component's feed-forward compressor.
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +30,7 @@ struct ComponentCompressor {
     rms_coef: f32,
     rms_state: f32,
     envelope_db: f32,
-    makeup_linear: f32,
+    makeup_smoother: ParameterSmoother,
     enabled: bool,
 }
 
@@ -45,7 +46,7 @@ impl ComponentCompressor {
             rms_coef: 0.0,
             rms_state: 0.0,
             envelope_db: 0.0,
-            makeup_linear: 1.0,
+            makeup_smoother: ParameterSmoother::new(sample_rate, 10.0, 1.0),
             enabled: true,
         };
         compressor.set_ratio(3.0);
@@ -89,6 +90,7 @@ impl ComponentCompressor {
     fn reset(&mut self) {
         self.rms_state = 0.0;
         self.envelope_db = 0.0;
+        self.makeup_smoother.snap();
     }
 
     #[inline(always)]
@@ -98,12 +100,18 @@ impl ComponentCompressor {
 
     #[inline]
     fn process(&mut self, sample: f32) -> f32 {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         if !self.enabled {
             return sample;
         }
 
         let power = sample * sample;
-        self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        let next_rms = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        self.rms_state = if !next_rms.is_finite() || next_rms.abs() < 1e-20 {
+            0.0
+        } else {
+            next_rms
+        };
         let level_db = linear_to_db_approx(self.rms_state.sqrt());
         let over = level_db - self.threshold_db;
 
@@ -127,9 +135,16 @@ impl ComponentCompressor {
         } else {
             self.release_coef
         };
-        self.envelope_db = coefficient * self.envelope_db + (1.0 - coefficient) * target_db;
+        let next_env = coefficient * self.envelope_db + (1.0 - coefficient) * target_db;
+        self.envelope_db = if !next_env.is_finite() || next_env.abs() < 1e-20 {
+            0.0
+        } else {
+            next_env
+        };
 
-        sample * db_to_linear_approx(-self.envelope_db) * self.makeup_linear
+        let makeup = self.makeup_smoother.process_sample();
+        let out = sample * db_to_linear_approx(-self.envelope_db) * makeup;
+        if out.is_finite() { out } else { 0.0 }
     }
 }
 
@@ -215,12 +230,16 @@ impl MidSideCompressor {
 
     /// Set the mid makeup gain.
     pub fn set_mid_makeup_db(&mut self, makeup_db: f32) {
-        self.mid.makeup_linear = db_to_linear_approx(makeup_db.max(-48.0).min(48.0));
+        self.mid
+            .makeup_smoother
+            .set_target(db_to_linear_approx(makeup_db.max(-48.0).min(48.0)));
     }
 
     /// Set the side makeup gain.
     pub fn set_side_makeup_db(&mut self, makeup_db: f32) {
-        self.side.makeup_linear = db_to_linear_approx(makeup_db.max(-48.0).min(48.0));
+        self.side
+            .makeup_smoother
+            .set_target(db_to_linear_approx(makeup_db.max(-48.0).min(48.0)));
     }
 
     /// Set the mid detector's RMS averaging window.

@@ -31,6 +31,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Tape transport speed preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TapeSpeed {
@@ -285,6 +295,7 @@ impl TapeSaturator {
     /// Process one audio sample.
     #[inline(always)]
     pub fn process(&mut self, input: f32) -> f32 {
+        let input = sanitize_sample(input);
         let drive = self.drive.process_sample();
         let out_gain = self.output_gain.process_sample();
         let mix = self.mix.process_sample();
@@ -318,15 +329,15 @@ impl TapeSaturator {
             m
         });
 
-        self.m_prev = m_prev;
-        self.h_prev = h_prev;
+        self.m_prev = flush_denormal(m_prev);
+        self.h_prev = flush_denormal(h_prev);
 
         let de = self.de_emphasis.process_sample(saturated);
         let bumped = self.head_bump.process(de);
         let rolled = self.hf_filter.process(self.dc_blocker.process(bumped));
         let wet = rolled * out_gain;
 
-        dry * (1.0 - mix) + wet * mix
+        sanitize_sample(dry * (1.0 - mix) + wet * mix)
     }
 
     /// Process a block of samples in place.
@@ -464,5 +475,19 @@ mod tests {
 
         tape.reset();
         assert_eq!(tape.process(0.0), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut tape = TapeSaturator::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(tape.process(x).is_finite());
+        }
     }
 }

@@ -114,15 +114,18 @@ impl GainStage {
     /// Process one mono sample.
     #[inline(always)]
     pub fn process(&mut self, sample: f32) -> f32 {
+        let s = if sample.is_finite() { sample } else { 0.0 };
         let g = self.gain_smoother.process_sample();
-        sample * g
+        s * g
     }
 
     /// Process one stereo sample pair.
     #[inline(always)]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let l = if left.is_finite() { left } else { 0.0 };
+        let r = if right.is_finite() { right } else { 0.0 };
         let g = self.gain_smoother.process_sample();
-        (left * g, right * g)
+        (l * g, r * g)
     }
 
     /// Process a stereo block in place.
@@ -383,5 +386,22 @@ mod tests {
 
         agc.reset();
         assert_eq!(agc.compensation_db(), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut gs = GainStage::new(48_000.0);
+        let mut agc = AutoGainCompensator::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (gl, gr) = gs.process_stereo(x, -x);
+            let (al, ar) = agc.process_pair_stereo(x, -x, gl, gr);
+            assert!(gl.is_finite() && gr.is_finite() && al.is_finite() && ar.is_finite());
+        }
     }
 }

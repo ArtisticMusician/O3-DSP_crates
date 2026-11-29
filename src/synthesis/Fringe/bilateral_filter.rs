@@ -15,7 +15,7 @@
 //! All buffers and domain weights are stack-allocated via `const WINDOW_SIZE: usize` with
 //! zero heap allocations.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 #[inline(always)]
 fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
@@ -66,8 +66,8 @@ pub struct BilateralAudioFilter<const WINDOW_SIZE: usize = 7> {
     sigma_range: f32,
     inv_two_sigma_range_sq: f32,
     mode: BilateralMode,
-    enhance_amount: f32,
-    mix: f32,
+    enhance_smoother: ParameterSmoother,
+    mix_smoother: ParameterSmoother,
 }
 
 impl<const WINDOW_SIZE: usize> Default for BilateralAudioFilter<WINDOW_SIZE> {
@@ -96,8 +96,8 @@ impl<const WINDOW_SIZE: usize> BilateralAudioFilter<WINDOW_SIZE> {
             sigma_range: 0.15,
             inv_two_sigma_range_sq: -0.5 / (0.15 * 0.15),
             mode: BilateralMode::Smooth,
-            enhance_amount: 1.0,
-            mix: 1.0,
+            enhance_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
+            mix_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
         };
         filter.set_sigma_domain(sigma_domain);
         filter.set_sigma_range(sigma_range);
@@ -132,16 +132,19 @@ impl<const WINDOW_SIZE: usize> BilateralAudioFilter<WINDOW_SIZE> {
     /// Set transient enhancement factor (`0.0..=8.0`, default `1.0`) for
     /// [`BilateralMode::TransientEnhance`].
     pub fn set_enhance_amount(&mut self, amount: f32) {
-        self.enhance_amount = sanitize(amount, 1.0, 0.0, 8.0);
+        self.enhance_smoother
+            .set_target(sanitize(amount, 1.0, 0.0, 8.0));
     }
 
     /// Set dry/wet mix (`0.0..=1.0`), phase-aligned to the center tap.
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = sanitize(mix, 1.0, 0.0, 1.0);
+        self.mix_smoother.set_target(sanitize(mix, 1.0, 0.0, 1.0));
     }
 
-    /// Clear delay line history.
+    /// Clear delay line history and snap parameter smoothers.
     pub fn reset(&mut self) {
+        self.enhance_smoother.snap();
+        self.mix_smoother.snap();
         self.buffer = [0.0; WINDOW_SIZE];
         self.write_idx = 0;
     }
@@ -204,15 +207,18 @@ impl<const WINDOW_SIZE: usize> BilateralAudioFilter<WINDOW_SIZE> {
             center_val
         };
 
+        let enhance_amount = self.enhance_smoother.process_sample();
+        let mix = self.mix_smoother.process_sample();
+
         let wet = match self.mode {
             BilateralMode::Smooth => smooth,
             BilateralMode::Detail => center_val - smooth,
             BilateralMode::TransientEnhance => {
-                center_val + self.enhance_amount * (center_val - smooth)
+                center_val + enhance_amount * (center_val - smooth)
             }
         };
 
-        flush_denormal(center_val + self.mix * (wet - center_val))
+        flush_denormal(center_val + mix * (wet - center_val))
     }
 }
 

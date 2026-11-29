@@ -24,6 +24,11 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
 /// Semiconductor diode model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiodeType {
@@ -224,6 +229,7 @@ impl DiodeClipper {
     /// Process one audio sample.
     #[inline(always)]
     pub fn process(&mut self, input: f32) -> f32 {
+        let input = sanitize_sample(input);
         let drive = self.drive.process_sample();
         let out_gain = self.output_gain.process_sample();
         let mix = self.mix.process_sample();
@@ -249,7 +255,7 @@ impl DiodeClipper {
         let filtered = self.tone_filter.process(self.dc_blocker.process(shaped));
         let wet = filtered * out_gain;
 
-        dry * (1.0 - mix) + wet * mix
+        sanitize_sample(dry * (1.0 - mix) + wet * mix)
     }
 
     /// Process a block of samples in place.
@@ -364,5 +370,19 @@ mod tests {
 
         dc.reset();
         assert_eq!(dc.process(0.0), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut dc = DiodeClipper::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(dc.process(x).is_finite());
+        }
     }
 }

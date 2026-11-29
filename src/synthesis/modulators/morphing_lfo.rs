@@ -1,7 +1,7 @@
 //! Complex morphing LFO with 12 waveforms, continuous two-shape or 5-shape
 //! bank morphing, phase skew, curve bend, slew limiting, tempo sync, and one-shot mode.
 
-use crate::synthesis::utils::HermiteInterpolator;
+use crate::synthesis::utils::{HermiteInterpolator, ParameterSmoother};
 use std::f32::consts::TAU;
 
 #[inline(always)]
@@ -11,6 +11,11 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     } else {
         fallback
     }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
 }
 
 /// Output polarity of [`MorphingLfo`].
@@ -65,14 +70,14 @@ const BANK_SHAPES: [MorphingLfoShape; 5] = [
 #[derive(Debug, Clone)]
 pub struct MorphingLfo {
     sample_rate: f32,
-    rate_hz: f32,
+    rate_smoother: ParameterSmoother,
     phase: f32,
-    phase_offset: f32,
+    phase_offset_smoother: ParameterSmoother,
     shape_a: MorphingLfoShape,
     shape_b: MorphingLfoShape,
-    morph: f32,
-    skew: f32,
-    bend: f32,
+    morph_smoother: ParameterSmoother,
+    skew_smoother: ParameterSmoother,
+    bend_smoother: ParameterSmoother,
     slew_coef: f32,
     slew_state: f32,
     polarity: LfoPolarity,
@@ -95,14 +100,14 @@ impl MorphingLfo {
         let sr = sanitize(sample_rate, 48_000.0, 1.0, 768_000.0);
         Self {
             sample_rate: sr,
-            rate_hz: 1.0,
+            rate_smoother: ParameterSmoother::new(sr, 15.0, 1.0),
             phase: 0.0,
-            phase_offset: 0.0,
+            phase_offset_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             shape_a: MorphingLfoShape::Sine,
             shape_b: MorphingLfoShape::Triangle,
-            morph: 0.0,
-            skew: 0.0,
-            bend: 0.0,
+            morph_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
+            skew_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
+            bend_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             slew_coef: 0.0,
             slew_state: 0.0,
             polarity: LfoPolarity::Bipolar,
@@ -134,7 +139,8 @@ impl MorphingLfo {
 
     /// Set oscillation frequency in Hz (`0.001..=100.0`).
     pub fn set_rate_hz(&mut self, hz: f32) {
-        self.rate_hz = sanitize(hz, 1.0, 0.001, 100.0);
+        self.rate_smoother
+            .set_target(sanitize(hz, 1.0, 0.001, 100.0));
     }
 
     /// Set frequency from musical tempo (`bpm` in `20..=300`, `beats_per_cycle` in `0.0625..=64.0`).
@@ -147,7 +153,8 @@ impl MorphingLfo {
 
     /// Set phase offset (`0.0..=1.0`).
     pub fn set_phase_offset(&mut self, offset: f32) {
-        self.phase_offset = sanitize(offset, 0.0, 0.0, 1.0);
+        self.phase_offset_smoother
+            .set_target(sanitize(offset, 0.0, 0.0, 1.0));
     }
 
     /// Select the two shapes to morph between.
@@ -158,7 +165,8 @@ impl MorphingLfo {
 
     /// Set morph blend between `shape_a` (`0.0`) and `shape_b` (`1.0`).
     pub fn set_morph(&mut self, morph: f32) {
-        self.morph = sanitize(morph, 0.0, 0.0, 1.0);
+        self.morph_smoother
+            .set_target(sanitize(morph, 0.0, 0.0, 1.0));
     }
 
     /// Continuously scan a 5-shape wavetable bank (`Sine -> Triangle -> SawUp -> Square -> SampleAndHold`)
@@ -170,17 +178,19 @@ impl MorphingLfo {
         let frac = scaled - idx as f32;
         self.shape_a = BANK_SHAPES[idx];
         self.shape_b = BANK_SHAPES[idx + 1];
-        self.morph = frac;
+        self.morph_smoother.set_target(frac);
     }
 
     /// Set phase skew (`-1.0..=1.0`, `0.0` = symmetric). Shifts midpoint/peak horizontally.
     pub fn set_skew(&mut self, skew: f32) {
-        self.skew = sanitize(skew, 0.0, -1.0, 1.0);
+        self.skew_smoother
+            .set_target(sanitize(skew, 0.0, -1.0, 1.0));
     }
 
     /// Set amplitude curve bend (`-1.0..=1.0`, `0.0` = linear).
     pub fn set_bend(&mut self, bend: f32) {
-        self.bend = sanitize(bend, 0.0, -1.0, 1.0);
+        self.bend_smoother
+            .set_target(sanitize(bend, 0.0, -1.0, 1.0));
     }
 
     /// Set output slew smoothing time in ms (`0.0..=500.0`).
@@ -212,8 +222,13 @@ impl MorphingLfo {
         self.finished = false;
     }
 
-    /// Reset phase and internal filter state.
+    /// Reset phase and internal filter state, and snap parameter smoothers.
     pub fn reset(&mut self) {
+        self.rate_smoother.snap();
+        self.phase_offset_smoother.snap();
+        self.morph_smoother.snap();
+        self.skew_smoother.snap();
+        self.bend_smoother.snap();
         self.phase = 0.0;
         self.finished = false;
         self.slew_state = 0.0;
@@ -230,8 +245,8 @@ impl MorphingLfo {
     }
 
     #[inline(always)]
-    fn skew_phase(&self, p: f32) -> f32 {
-        let mid = 0.5 + self.skew * 0.45;
+    fn skew_phase(&self, p: f32, skew: f32) -> f32 {
+        let mid = 0.5 + skew * 0.45;
         if p < mid {
             0.5 * (p / mid)
         } else {
@@ -301,14 +316,14 @@ impl MorphingLfo {
     }
 
     #[inline(always)]
-    fn eval_at_phase(&self, raw_phase: f32) -> f32 {
-        let p = self.skew_phase(raw_phase);
+    fn eval_at_phase(&self, raw_phase: f32, morph: f32, skew: f32, bend: f32) -> f32 {
+        let p = self.skew_phase(raw_phase, skew);
         let a = self.eval_shape(self.shape_a, p);
         let b = self.eval_shape(self.shape_b, p);
-        let mut v = a + (b - a) * self.morph;
+        let mut v = a + (b - a) * morph;
 
-        if self.bend.abs() > 1e-5 {
-            let exp = 2.0f32.powf(-self.bend * 1.5);
+        if bend.abs() > 1e-5 {
+            let exp = 2.0f32.powf(-bend * 1.5);
             v = v.signum() * v.abs().powf(exp);
         }
         v.clamp(-1.0, 1.0)
@@ -323,11 +338,11 @@ impl MorphingLfo {
     }
 
     #[inline(always)]
-    fn advance_phase(&mut self) {
+    fn advance_phase(&mut self, rate_hz: f32) {
         if self.finished {
             return;
         }
-        self.phase += self.rate_hz / self.sample_rate;
+        self.phase += rate_hz / self.sample_rate;
         if self.phase >= 1.0 {
             if self.one_shot {
                 self.phase = 1.0;
@@ -346,12 +361,19 @@ impl MorphingLfo {
     /// Compute the next LFO sample.
     #[inline]
     pub fn next_sample(&mut self) -> f32 {
-        let p = (self.phase + self.phase_offset).fract();
-        let raw = self.eval_at_phase(p);
-        self.advance_phase();
+        let rate_hz = self.rate_smoother.process_sample();
+        let phase_offset = self.phase_offset_smoother.process_sample();
+        let morph = self.morph_smoother.process_sample();
+        let skew = self.skew_smoother.process_sample();
+        let bend = self.bend_smoother.process_sample();
+
+        let p = (self.phase + phase_offset).fract();
+        let raw = self.eval_at_phase(p, morph, skew, bend);
+        self.advance_phase(rate_hz);
 
         if self.slew_coef > 0.0 {
-            self.slew_state = self.slew_coef * self.slew_state + (1.0 - self.slew_coef) * raw;
+            self.slew_state =
+                flush_denormal(self.slew_coef * self.slew_state + (1.0 - self.slew_coef) * raw);
             self.format_polarity(self.slew_state)
         } else {
             self.slew_state = raw;
@@ -362,11 +384,17 @@ impl MorphingLfo {
     /// Compute the next LFO sample along with its 90° quadrature partner.
     #[inline]
     pub fn next_sample_quadrature(&mut self) -> (f32, f32) {
-        let p0 = (self.phase + self.phase_offset).fract();
+        let rate_hz = self.rate_smoother.process_sample();
+        let phase_offset = self.phase_offset_smoother.process_sample();
+        let morph = self.morph_smoother.process_sample();
+        let skew = self.skew_smoother.process_sample();
+        let bend = self.bend_smoother.process_sample();
+
+        let p0 = (self.phase + phase_offset).fract();
         let p90 = (p0 + 0.25).fract();
-        let raw0 = self.eval_at_phase(p0);
-        let raw90 = self.eval_at_phase(p90);
-        self.advance_phase();
+        let raw0 = self.eval_at_phase(p0, morph, skew, bend);
+        let raw90 = self.eval_at_phase(p90, morph, skew, bend);
+        self.advance_phase(rate_hz);
 
         (self.format_polarity(raw0), self.format_polarity(raw90))
     }
@@ -456,6 +484,7 @@ mod tests {
     fn one_shot_completes_one_cycle_and_retriggers() {
         let mut lfo = MorphingLfo::new(1_000.0);
         lfo.set_rate_hz(10.0); // 100 samples per cycle
+        lfo.reset();
         lfo.set_one_shot(true);
         for _ in 0..105 {
             lfo.next_sample();
@@ -479,6 +508,17 @@ mod tests {
 
         for _ in 0..1024 {
             assert!(lfo.next_sample().is_finite());
+        }
+    }
+
+    #[test]
+    fn zero_rate_holds_constant_dc_and_randomized_params_stay_finite() {
+        let mut lfo = MorphingLfo::new(48_000.0);
+        lfo.set_shapes(MorphingLfoShape::Square, MorphingLfoShape::Square);
+        lfo.set_rate_hz(0.0);
+        let first = lfo.next_sample();
+        for _ in 0..256 {
+            assert!((lfo.next_sample() - first).abs() < 1e-6);
         }
     }
 }

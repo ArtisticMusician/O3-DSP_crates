@@ -21,6 +21,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// Gaussian spectral formant peak for shaping partial amplitudes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FormantBand {
@@ -242,7 +251,9 @@ impl AdditivePartialBank {
         let mut sum = 0.0f32;
 
         for k in 0..self.num_partials {
-            self.current_amps[k] += (self.target_amps[k] - self.current_amps[k]) * smooth;
+            self.current_amps[k] = flush_denormal(
+                self.current_amps[k] + (self.target_amps[k] - self.current_amps[k]) * smooth,
+            );
             if !self.active_mask[k] {
                 continue;
             }
@@ -356,6 +367,30 @@ mod tests {
         for _ in 0..8_192 {
             let s = bank.next_sample();
             assert!(s.is_finite());
+        }
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let sr = 48_000.0;
+        let mut bank = AdditivePartialBank::new(sr, 32);
+        bank.set_frequency(f32::NAN);
+        bank.set_spectral_tilt_db(f32::INFINITY);
+        bank.set_inharmonicity(f32::NEG_INFINITY);
+        bank.set_level(f32::NAN);
+
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0);
+            if i % 256 == 0 {
+                bank.set_frequency(50.0 + r * 3000.0);
+                bank.set_spectral_tilt_db((r - 0.5) * 36.0);
+            }
+            let s = bank.next_sample();
+            assert!(s.is_finite() && s.abs() < 64.0, "unstable at {i}: {s}");
         }
     }
 }

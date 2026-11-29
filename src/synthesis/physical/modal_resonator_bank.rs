@@ -11,7 +11,7 @@
 //!
 //! All state is fixed-capacity on the struct; hot paths perform zero heap allocations.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::{PI, TAU};
 
 /// Maximum number of resonant modes supported by [`ModalResonatorBank`].
@@ -152,9 +152,9 @@ impl ModalMode {
 #[derive(Debug, Clone)]
 pub struct ModalResonatorBank {
     sample_rate: f32,
-    base_freq_hz: f32,
-    decay_scale: f32,
-    coupling: f32,
+    base_freq_smoother: ParameterSmoother,
+    decay_scale_smoother: ParameterSmoother,
+    coupling_smoother: ParameterSmoother,
     active_partials: usize,
     modes: [ModalMode; MAX_MODAL_PARTIALS],
 
@@ -165,8 +165,8 @@ pub struct ModalResonatorBank {
     strike_position: f32,
 
     // Continuous bow state
-    bow_velocity: f32,
-    bow_pressure: f32,
+    bow_vel_smoother: ParameterSmoother,
+    bow_press_smoother: ParameterSmoother,
     last_velocity_sum: f64,
 }
 
@@ -187,17 +187,17 @@ impl ModalResonatorBank {
         let sr = sanitize(sample_rate, 48_000.0, 8_000.0, 384_000.0);
         let mut bank = Self {
             sample_rate: sr,
-            base_freq_hz: 220.0,
-            decay_scale: 1.0,
-            coupling: 0.0,
+            base_freq_smoother: ParameterSmoother::new(sr, 15.0, 220.0),
+            decay_scale_smoother: ParameterSmoother::new(sr, 15.0, 1.0),
+            coupling_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             active_partials: 16,
             modes: [ModalMode::default(); MAX_MODAL_PARTIALS],
             strike_remaining: 0,
             strike_total: 1,
             strike_velocity: 0.0,
             strike_position: 0.25,
-            bow_velocity: 0.0,
-            bow_pressure: 0.0,
+            bow_vel_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
+            bow_press_smoother: ParameterSmoother::new(sr, 10.0, 0.0),
             last_velocity_sum: 0.0,
         };
         bank.load_preset(preset);
@@ -213,7 +213,7 @@ impl ModalResonatorBank {
     /// Current base frequency in Hz.
     #[inline(always)]
     pub fn base_frequency(&self) -> f32 {
-        self.base_freq_hz
+        self.base_freq_smoother.target_value()
     }
 
     /// Number of active partials (`1..=MAX_MODAL_PARTIALS`).
@@ -295,19 +295,20 @@ impl ModalResonatorBank {
 
     /// Set the fundamental frequency in Hz (`20.0..=10_000.0`).
     pub fn set_base_frequency(&mut self, freq_hz: f32) {
-        self.base_freq_hz = sanitize(freq_hz, 220.0, 20.0, 10_000.0);
-        self.recompute_all_modes();
+        self.base_freq_smoother
+            .set_target(sanitize(freq_hz, 220.0, 20.0, 10_000.0));
     }
 
     /// Set global decay multiplier (`0.05..=10.0`).
     pub fn set_decay_scale(&mut self, scale: f32) {
-        self.decay_scale = sanitize(scale, 1.0, 0.05, 10.0);
-        self.recompute_all_modes();
+        self.decay_scale_smoother
+            .set_target(sanitize(scale, 1.0, 0.05, 10.0));
     }
 
     /// Set energy-preserving inter-modal coupling amount (`0.0..=1.0`).
     pub fn set_coupling(&mut self, amount: f32) {
-        self.coupling = sanitize(amount, 0.0, 0.0, 1.0);
+        self.coupling_smoother
+            .set_target(sanitize(amount, 0.0, 0.0, 1.0));
     }
 
     /// Set number of active partials (`1..=MAX_MODAL_PARTIALS`).
@@ -317,6 +318,8 @@ impl ModalResonatorBank {
 
     /// Configure a specific partial index (`0..MAX_MODAL_PARTIALS`).
     pub fn set_partial(&mut self, index: usize, config: ModalPartialConfig) {
+        let base_freq = self.base_freq_smoother.current_value();
+        let decay_scale = self.decay_scale_smoother.current_value();
         if let Some(mode) = self.modes.get_mut(index) {
             mode.config = ModalPartialConfig {
                 freq_ratio: sanitize(config.freq_ratio, 1.0, 0.05, 64.0),
@@ -324,7 +327,7 @@ impl ModalResonatorBank {
                 amplitude: sanitize(config.amplitude, 0.5, -4.0, 4.0),
                 pan: sanitize(config.pan, 0.0, -1.0, 1.0),
             };
-            mode.update_coeffs(self.sample_rate, self.base_freq_hz, self.decay_scale);
+            mode.update_coeffs(self.sample_rate, base_freq, decay_scale);
         }
     }
 
@@ -334,6 +337,17 @@ impl ModalResonatorBank {
     /// - `hardness`: `0.0` (soft felt, ~8 ms pulse) to `1.0` (hard metal, ~0.25 ms pulse)
     /// - `position`: normalized strike position along the resonator (`0.05..=0.95`)
     pub fn strike(&mut self, velocity: f32, hardness: f32, position: f32) {
+        let mut total_energy = 0.0f64;
+        for i in 0..self.active_partials {
+            let m = &self.modes[i];
+            total_energy += m.re * m.re + m.im * m.im;
+        }
+        if total_energy < 1e-12 {
+            self.base_freq_smoother.snap();
+            self.decay_scale_smoother.snap();
+            self.recompute_all_modes();
+        }
+
         let vel = sanitize(velocity, 0.8, 0.0, 2.0);
         let hard = sanitize(hardness, 0.6, 0.0, 1.0);
         let pos = sanitize(position, 0.25, 0.05, 0.95);
@@ -348,12 +362,20 @@ impl ModalResonatorBank {
 
     /// Configure continuous bow excitation (`velocity` in `-1.5..=1.5`, `pressure` in `0.0..=1.0`).
     pub fn set_bow(&mut self, velocity: f32, pressure: f32) {
-        self.bow_velocity = sanitize(velocity, 0.0, -1.5, 1.5);
-        self.bow_pressure = sanitize(pressure, 0.0, 0.0, 1.0);
+        self.bow_vel_smoother
+            .set_target(sanitize(velocity, 0.0, -1.5, 1.5));
+        self.bow_press_smoother
+            .set_target(sanitize(pressure, 0.0, 0.0, 1.0));
     }
 
     /// Reset all modal resonator states and excitation envelopes.
     pub fn reset(&mut self) {
+        self.base_freq_smoother.snap();
+        self.decay_scale_smoother.snap();
+        self.coupling_smoother.snap();
+        self.bow_vel_smoother.snap();
+        self.bow_press_smoother.snap();
+        self.recompute_all_modes();
         for mode in &mut self.modes {
             mode.reset();
         }
@@ -362,8 +384,10 @@ impl ModalResonatorBank {
     }
 
     fn recompute_all_modes(&mut self) {
+        let base_freq = self.base_freq_smoother.current_value();
+        let decay_scale = self.decay_scale_smoother.current_value();
         for mode in &mut self.modes {
-            mode.update_coeffs(self.sample_rate, self.base_freq_hz, self.decay_scale);
+            mode.update_coeffs(self.sample_rate, base_freq, decay_scale);
         }
     }
 
@@ -385,14 +409,23 @@ impl ModalResonatorBank {
 
     #[inline(always)]
     fn step_internal(&mut self, external_input: f32) -> (f32, f32, f32) {
+        if self.base_freq_smoother.is_smoothing() || self.decay_scale_smoother.is_smoothing() {
+            self.base_freq_smoother.process_sample();
+            self.decay_scale_smoother.process_sample();
+            self.recompute_all_modes();
+        }
+        let coupling = self.coupling_smoother.process_sample();
+        let bow_velocity = self.bow_vel_smoother.process_sample();
+        let bow_pressure = self.bow_press_smoother.process_sample();
+
         let ext = sanitize_sample(external_input) as f64;
         let strike = self.next_strike_sample() as f64;
 
         // Bow friction force coupled to current modal velocity sum.
-        let bow_force = if self.bow_pressure > 1e-5 && self.bow_velocity.abs() > 1e-5 {
-            let dv = (self.bow_velocity as f64) - self.last_velocity_sum * 0.25;
+        let bow_force = if bow_pressure > 1e-5 && bow_velocity.abs() > 1e-5 {
+            let dv = (bow_velocity as f64) - self.last_velocity_sum * 0.25;
             let mu = (-3.0 * dv * dv).exp();
-            let raw = (self.bow_pressure as f64) * dv * (0.2 + 0.8 * mu) * 0.04;
+            let raw = (bow_pressure as f64) * dv * (0.2 + 0.8 * mu) * 0.04;
             raw.clamp(-0.08, 0.08)
         } else {
             0.0
@@ -418,8 +451,8 @@ impl ModalResonatorBank {
         self.last_velocity_sum = vel_sum.clamp(-4.0, 4.0);
 
         // Energy-preserving unitary Givens coupling between adjacent active modes.
-        if self.coupling > 1e-5 && active > 1 {
-            let theta = (self.coupling as f64) * 0.04;
+        if coupling > 1e-5 && active > 1 {
+            let theta = (coupling as f64) * 0.04;
             let c = theta.cos();
             let s = theta.sin();
             for i in 0..(active - 1) {
@@ -608,6 +641,21 @@ mod tests {
             assert!(y.is_finite());
             let (l, r) = bank.process_stereo(x, -x);
             assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut bank = ModalResonatorBank::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = bank.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
         }
     }
 }

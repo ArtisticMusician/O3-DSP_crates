@@ -2,7 +2,7 @@
 //! layouts, cascaded or parallel biquad topologies, `f64` state precision, and
 //! proportional-Q bandwidth scaling.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f64::consts::TAU;
 
 /// Maximum bands supported by [`ConstantQGraphicEq`].
@@ -26,6 +26,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
         value.max(lo).min(hi)
     } else {
         fallback
+    }
+}
+
+#[inline(always)]
+fn flush_denormal_f64(x: f64) -> f64 {
+    if !x.is_finite() || x.abs() < 1e-30 {
+        0.0
+    } else {
+        x
     }
 }
 
@@ -102,16 +111,16 @@ impl BiquadF64 {
     #[inline(always)]
     fn process_peaking(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
+        self.z1 = flush_denormal_f64(self.b1 * x - self.a1 * y + self.z2);
+        self.z2 = flush_denormal_f64(self.b2 * x - self.a2 * y);
         y
     }
 
     #[inline(always)]
     fn process_parallel_branch(&mut self, x: f64) -> f64 {
         let y = self.bp_b0 * x + self.bp_z1;
-        self.bp_z1 = -self.bp_a1 * y + self.bp_z2;
-        self.bp_z2 = self.bp_b2 * x - self.bp_a2 * y;
+        self.bp_z1 = flush_denormal_f64(-self.bp_a1 * y + self.bp_z2);
+        self.bp_z2 = flush_denormal_f64(self.bp_b2 * x - self.bp_a2 * y);
         y * self.parallel_weight
     }
 
@@ -132,9 +141,10 @@ pub struct ConstantQGraphicEq {
     num_bands: usize,
     freqs: [f32; MAX_GRAPHIC_EQ_BANDS],
     gains_db: [f32; MAX_GRAPHIC_EQ_BANDS],
-    q_scale: f32,
-    proportional_q: f32,
-    output_gain_lin: f64,
+    gain_smoothers: [ParameterSmoother; MAX_GRAPHIC_EQ_BANDS],
+    q_scale_smoother: ParameterSmoother,
+    proportional_q_smoother: ParameterSmoother,
+    output_gain_smoother: ParameterSmoother,
     bands: [BiquadF64; MAX_GRAPHIC_EQ_BANDS],
 }
 
@@ -160,6 +170,7 @@ impl ConstantQGraphicEq {
             }
         };
 
+        let sr_f32 = sr as f32;
         let mut eq = Self {
             sample_rate: sr,
             layout,
@@ -167,9 +178,10 @@ impl ConstantQGraphicEq {
             num_bands,
             freqs,
             gains_db: [0.0; MAX_GRAPHIC_EQ_BANDS],
-            q_scale: 1.0,
-            proportional_q: 0.0,
-            output_gain_lin: 1.0,
+            gain_smoothers: [ParameterSmoother::new(sr_f32, 10.0, 0.0); MAX_GRAPHIC_EQ_BANDS],
+            q_scale_smoother: ParameterSmoother::new(sr_f32, 10.0, 1.0),
+            proportional_q_smoother: ParameterSmoother::new(sr_f32, 10.0, 0.0),
+            output_gain_smoother: ParameterSmoother::new(sr_f32, 10.0, 1.0),
             bands: [BiquadF64::default(); MAX_GRAPHIC_EQ_BANDS],
         };
         eq.recompute_all();
@@ -223,38 +235,42 @@ impl ConstantQGraphicEq {
     }
 
     #[inline(always)]
-    fn effective_q(&self, gain_db: f32) -> f64 {
-        let base = self.base_q() * self.q_scale as f64;
-        if self.proportional_q <= 0.0 {
+    fn effective_q(base_q: f64, q_scale: f32, proportional_q: f32, gain_db: f32) -> f64 {
+        let base = base_q * q_scale as f64;
+        if proportional_q <= 0.0 {
             return base;
         }
         let g_norm = (gain_db.abs() / 12.0).min(1.0) as f64;
         let wide = base * 0.45;
         let prop_q = wide + (base - wide) * g_norm;
-        base + (prop_q - base) * self.proportional_q as f64
+        base + (prop_q - base) * proportional_q as f64
     }
 
-    fn recompute_band(&mut self, index: usize) {
-        let q = self.effective_q(self.gains_db[index]);
+    fn recompute_band_with(&mut self, index: usize, q_scale: f32, prop_q: f32, gain_db: f32) {
+        let q = Self::effective_q(self.base_q(), q_scale, prop_q, gain_db);
         self.bands[index].update(
             self.sample_rate,
             self.freqs[index] as f64,
             q,
-            self.gains_db[index] as f64,
+            gain_db as f64,
         );
     }
 
     fn recompute_all(&mut self) {
+        let q_scale = self.q_scale_smoother.current_value();
+        let prop_q = self.proportional_q_smoother.current_value();
         for i in 0..self.num_bands {
-            self.recompute_band(i);
+            let g = self.gain_smoothers[i].current_value();
+            self.recompute_band_with(i, q_scale, prop_q, g);
         }
     }
 
     /// Set gain in dB (`-18.0..=18.0`) for band `index`.
     pub fn set_band_gain_db(&mut self, index: usize, gain_db: f32) {
         if index < self.num_bands {
-            self.gains_db[index] = sanitize(gain_db, 0.0, -18.0, 18.0);
-            self.recompute_band(index);
+            let g = sanitize(gain_db, 0.0, -18.0, 18.0);
+            self.gains_db[index] = g;
+            self.gain_smoothers[index].set_target(g);
         }
     }
 
@@ -262,37 +278,48 @@ impl ConstantQGraphicEq {
     pub fn set_all_gains_db(&mut self, gains_db: &[f32]) {
         let n = gains_db.len().min(self.num_bands);
         for i in 0..n {
-            self.gains_db[i] = sanitize(gains_db[i], 0.0, -18.0, 18.0);
+            let g = sanitize(gains_db[i], 0.0, -18.0, 18.0);
+            self.gains_db[i] = g;
+            self.gain_smoothers[i].set_target(g);
         }
-        self.recompute_all();
     }
 
     /// Scale constant-Q bandwidth (`0.25..=4.0`).
     pub fn set_q_scale(&mut self, scale: f32) {
-        self.q_scale = sanitize(scale, 1.0, 0.25, 4.0);
-        self.recompute_all();
+        self.q_scale_smoother
+            .set_target(sanitize(scale, 1.0, 0.25, 4.0));
     }
 
     /// Blend proportional-Q behavior (`0.0` = pure constant-Q, `1.0` = proportional-Q).
     pub fn set_proportional_q(&mut self, amount: f32) {
-        self.proportional_q = sanitize(amount, 0.0, 0.0, 1.0);
-        self.recompute_all();
+        self.proportional_q_smoother
+            .set_target(sanitize(amount, 0.0, 0.0, 1.0));
     }
 
     /// Set master output trim in dB (`-24.0..=24.0`).
     pub fn set_output_gain_db(&mut self, gain_db: f32) {
         let g = sanitize(gain_db, 0.0, -24.0, 24.0) as f64;
-        self.output_gain_lin = 10.0_f64.powf(g / 20.0);
+        self.output_gain_smoother
+            .set_target(10.0_f64.powf(g / 20.0) as f32);
     }
 
     /// Flatten all band gains to 0 dB.
     pub fn reset_gains(&mut self) {
         self.gains_db.fill(0.0);
-        self.recompute_all();
+        for i in 0..self.num_bands {
+            self.gain_smoothers[i].set_target(0.0);
+        }
     }
 
-    /// Clear all `f64` filter delay states.
+    /// Clear all `f64` filter delay states and snap parameter smoothers to their targets.
     pub fn reset(&mut self) {
+        for i in 0..self.num_bands {
+            self.gain_smoothers[i].snap();
+        }
+        self.q_scale_smoother.snap();
+        self.proportional_q_smoother.snap();
+        self.output_gain_smoother.snap();
+        self.recompute_all();
         for b in &mut self.bands {
             b.reset();
         }
@@ -301,12 +328,26 @@ impl ConstantQGraphicEq {
     /// Process a single sample.
     #[inline(always)]
     pub fn process_sample(&mut self, input: f32) -> f32 {
+        let q_dirty =
+            self.q_scale_smoother.is_smoothing() || self.proportional_q_smoother.is_smoothing();
+        let q_scale = self.q_scale_smoother.process_sample();
+        let prop_q = self.proportional_q_smoother.process_sample();
+        for i in 0..self.num_bands {
+            if q_dirty || self.gain_smoothers[i].is_smoothing() {
+                let g = self.gain_smoothers[i].process_sample();
+                self.recompute_band_with(i, q_scale, prop_q, g);
+            }
+        }
+        let out_gain = self.output_gain_smoother.process_sample() as f64;
+
         let x = if input.is_finite() { input as f64 } else { 0.0 };
         let y = match self.topology {
             GraphicEqTopology::Cascaded => {
                 let mut acc = x;
                 for i in 0..self.num_bands {
-                    if self.gains_db[i].abs() > 1e-4 {
+                    if self.gain_smoothers[i].current_value().abs() > 1e-4
+                        || self.gain_smoothers[i].is_smoothing()
+                    {
                         acc = self.bands[i].process_peaking(acc);
                     }
                 }
@@ -315,14 +356,17 @@ impl ConstantQGraphicEq {
             GraphicEqTopology::Parallel => {
                 let mut sum = x;
                 for i in 0..self.num_bands {
-                    if self.gains_db[i].abs() > 1e-4 {
+                    if self.gain_smoothers[i].current_value().abs() > 1e-4
+                        || self.gain_smoothers[i].is_smoothing()
+                    {
                         sum += self.bands[i].process_parallel_branch(x);
                     }
                 }
                 sum
             }
         };
-        (y * self.output_gain_lin) as f32
+        let out = (y * out_gain) as f32;
+        if out.is_finite() { out } else { 0.0 }
     }
 
     /// Process a block of samples in-place.
@@ -413,5 +457,53 @@ mod tests {
         }
         let g_20 = 10.0 * (out_e / in_e.max(1e-12)).log10();
         assert!(g_20.is_finite() && g_20 > 10.0, "20 Hz gain at 96 kHz: {g_20}");
+    }
+
+    #[test]
+    fn silence_dc_and_extreme_nan_inputs_stay_finite() {
+        let sr = 48_000.0;
+        let mut eq = ConstantQGraphicEq::new(sr, GraphicEqLayout::Iso31Band);
+        for _ in 0..512 {
+            assert_eq!(eq.process_sample(0.0), 0.0);
+        }
+        eq.set_band_gain_db(0, f32::NAN);
+        eq.set_q_scale(f32::INFINITY);
+        eq.set_proportional_q(f32::NEG_INFINITY);
+        eq.set_output_gain_db(f32::NAN);
+        assert!(eq.process_sample(f32::NAN).is_finite());
+        assert!(eq.process_sample(f32::INFINITY).is_finite());
+        assert!(eq.process_sample(f32::NEG_INFINITY).is_finite());
+
+        eq.reset();
+        eq.set_band_gain_db(15, 18.0);
+        for _ in 0..4_096 {
+            let y = eq.process_sample(1.0);
+            assert!(y.is_finite());
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let sr = 48_000.0;
+        let mut eq = ConstantQGraphicEq::new(sr, GraphicEqLayout::Iso10Band);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            if i % 256 == 0 {
+                let band = (state as usize) % 10;
+                eq.set_band_gain_db(band, r * 24.0);
+                eq.set_topology(if (state & 1) == 0 {
+                    GraphicEqTopology::Cascaded
+                } else {
+                    GraphicEqTopology::Parallel
+                });
+            }
+            let x = if i % 511 == 17 { f32::NAN } else { r };
+            let y = eq.process_sample(x);
+            assert!(y.is_finite() && y.abs() < 100.0, "unstable output at {i}: {y}");
+        }
     }
 }

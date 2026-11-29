@@ -26,6 +26,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
 }
 
 #[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
+#[inline(always)]
 fn wrap_signed_phase(phase: f32) -> f32 {
     let mut p = phase - phase.floor();
     if p >= 0.5 {
@@ -405,9 +414,10 @@ impl BeatDownbeatTracker {
 
         let raw_bpm = (60.0 * self.fps / refined_lag).clamp(self.min_bpm, self.max_bpm);
         let conf = self.acf_scratch[best_lag].clamp(0.0, 1.0);
-        self.confidence = 0.7 * self.confidence + 0.3 * conf;
+        self.confidence = flush_denormal(0.7 * self.confidence + 0.3 * conf);
         if conf > 0.08 {
-            self.estimated_bpm = 0.85 * self.estimated_bpm + 0.15 * raw_bpm;
+            self.estimated_bpm =
+                (0.85 * self.estimated_bpm + 0.15 * raw_bpm).clamp(self.min_bpm, self.max_bpm);
         }
     }
 }
@@ -488,6 +498,21 @@ mod tests {
             let x = if i % 2 == 0 { f32::NAN } else { f32::INFINITY };
             let ev = tracker.process_sample(x);
             assert!(ev.bpm.is_finite() && ev.beat_phase.is_finite());
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut tracker = BeatDownbeatTracker::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let ev = tracker.process_sample(x);
+            assert!(ev.bpm.is_finite() && ev.beat_phase.is_finite() && ev.confidence.is_finite());
         }
     }
 }

@@ -8,7 +8,7 @@
 //! All partial states are stored inline in fixed-size arrays (`[T; HARMONICS]`) so
 //! [`EdsmVoice`] is `Copy`, stack-allocated, and 100% real-time safe.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::TAU;
 
 #[inline(always)]
@@ -129,6 +129,7 @@ impl PartialEnvelope {
 pub struct EdsmVoice<const HARMONICS: usize> {
     sample_rate: f32,
     pitch_hz: f32,
+    pitch_smoother: ParameterSmoother,
     phase: f64,
     inc: f64,
     active_harmonics: usize,
@@ -149,6 +150,7 @@ impl<const HARMONICS: usize> EdsmVoice<HARMONICS> {
         Self {
             sample_rate: sr,
             pitch_hz: 220.0,
+            pitch_smoother: ParameterSmoother::new(sr, 10.0, 220.0),
             phase: 0.0,
             inc: 0.0,
             active_harmonics: 0,
@@ -174,10 +176,8 @@ impl<const HARMONICS: usize> EdsmVoice<HARMONICS> {
         self.envs.get(index).map(|env| env.value())
     }
 
-    /// Updates fundamental pitch in Hz without re-triggering envelopes, updating Nyquist masking.
-    pub fn set_pitch_hz(&mut self, pitch_hz: f32) {
-        let max_pitch = (self.sample_rate * 0.45).max(1.0);
-        let p = sanitize(pitch_hz, 220.0, 1.0, max_pitch);
+    #[inline(always)]
+    fn apply_pitch_hz(&mut self, p: f32) {
         self.pitch_hz = p;
         self.inc = (p as f64) / (self.sample_rate as f64);
 
@@ -188,9 +188,19 @@ impl<const HARMONICS: usize> EdsmVoice<HARMONICS> {
         }
     }
 
+    /// Updates fundamental pitch in Hz without re-triggering envelopes, updating Nyquist masking.
+    pub fn set_pitch_hz(&mut self, pitch_hz: f32) {
+        let max_pitch = (self.sample_rate * 0.45).max(1.0);
+        let p = sanitize(pitch_hz, 220.0, 1.0, max_pitch);
+        self.pitch_smoother.set_target(p);
+    }
+
     /// Triggers a note at `pitch_hz` with spectral `brightness_skew` (`0.0..=0.8`).
     pub fn note_on(&mut self, pitch_hz: f32, brightness_skew: f32) {
-        self.set_pitch_hz(pitch_hz);
+        let max_pitch = (self.sample_rate * 0.45).max(1.0);
+        let p = sanitize(pitch_hz, 220.0, 1.0, max_pitch);
+        self.pitch_smoother.reset(p);
+        self.apply_pitch_hz(p);
         let skew = sanitize(brightness_skew, 0.3, 0.0, 0.8);
 
         for h in 0..self.active_harmonics {
@@ -218,6 +228,7 @@ impl<const HARMONICS: usize> EdsmVoice<HARMONICS> {
 
     /// Resets oscillator phase and all partial envelopes to idle `0.0`.
     pub fn reset(&mut self) {
+        self.pitch_smoother.snap();
         self.phase = 0.0;
         self.inc = 0.0;
         self.active_harmonics = 0;
@@ -230,6 +241,10 @@ impl<const HARMONICS: usize> EdsmVoice<HARMONICS> {
     /// Generates the next synthesized sample.
     #[inline(always)]
     pub fn next_sample(&mut self) -> f32 {
+        if self.pitch_smoother.is_smoothing() {
+            let p = self.pitch_smoother.process_sample();
+            self.apply_pitch_hz(p);
+        }
         if HARMONICS == 0 || self.active_harmonics == 0 {
             return 0.0;
         }

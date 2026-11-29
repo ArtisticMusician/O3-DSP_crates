@@ -171,7 +171,8 @@ impl TimeStretcher {
             let stretch = self.stretch.process_sample();
             self.current_stretch = stretch;
 
-            let sample = input[consumed];
+            let raw = input[consumed];
+            let sample = if raw.is_finite() { raw } else { 0.0 };
             if !self.engine.push_sample(sample) {
                 self.process_frames();
                 if !self.engine.push_sample(sample) {
@@ -195,6 +196,7 @@ impl TimeStretcher {
     /// The callback is called for every complete output sample. This is the streaming form of
     /// [`Self::process_block`] for hosts that already own an output ring.
     pub fn push_sample(&mut self, sample: f32, mut emit: impl FnMut(f32)) {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let stretch = self.stretch.process_sample();
         self.current_stretch = stretch;
 
@@ -204,7 +206,7 @@ impl TimeStretcher {
         }
         self.process_frames();
         while let Some(value) = self.engine.pull_output() {
-            emit(value);
+            emit(if value.is_finite() { value } else { 0.0 });
         }
     }
 
@@ -213,7 +215,7 @@ impl TimeStretcher {
         while start + written < output.len() {
             match self.engine.pull_output() {
                 Some(sample) => {
-                    output[start + written] = sample;
+                    output[start + written] = if sample.is_finite() { sample } else { 0.0 };
                     written += 1;
                 }
                 None => break,

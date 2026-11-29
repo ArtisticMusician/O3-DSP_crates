@@ -7,11 +7,15 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use o3dsp::synthesis::effects::{
+    Clipper, MonoFeedbackDelay, SchroederReverb, Tremolo, TubeSaturator,
+};
 use o3dsp::synthesis::filters::{FilterModule, OnePoleFilter};
 use o3dsp::synthesis::metering::LufsMeter;
 use o3dsp::synthesis::oscillators::SineBank;
 use o3dsp::synthesis::spectral::{AdditiveOscillator, HarmonicSpectrum, Partial, MAX_PARTIALS};
 use o3dsp::synthesis::utils::graph::{AudioGraph, GraphNode, MathOp};
+use o3dsp::synthesis::utils::{MonoToStereo, StereoToMono};
 use o3dsp::synthesis::utils::Processor;
 
 // Allocations made on this thread since the counter was last reset.
@@ -160,6 +164,73 @@ fn audio_graph_allocates_nothing_while_processing() {
     assert_eq!(
         allocations, 0,
         "AudioGraph hit the heap {allocations} times on the audio path"
+    );
+}
+
+#[test]
+fn a_ten_effect_chain_allocates_nothing_while_processing() {
+    // A chain of ten effects, in the order a plugin would stack them.
+    let mut chain = TubeSaturator::new(SAMPLE_RATE)
+        .then(Clipper::new(SAMPLE_RATE))
+        .then(Tremolo::new(SAMPLE_RATE))
+        .then(Clipper::new(SAMPLE_RATE))
+        .then(TubeSaturator::new(SAMPLE_RATE))
+        .then(Clipper::new(SAMPLE_RATE))
+        .then(Tremolo::new(SAMPLE_RATE))
+        .then(MonoFeedbackDelay::new(SAMPLE_RATE, 20.0))
+        .then(TubeSaturator::new(SAMPLE_RATE))
+        .then(SchroederReverb::new(SAMPLE_RATE));
+
+    let mut buffer = vec![0.0f32; 512];
+    for block in 0..8 {
+        for (index, sample) in buffer.iter_mut().enumerate() {
+            *sample = ((block * 512 + index) as f32 * 0.01).sin() * 0.4;
+        }
+        chain.process_block(&mut buffer);
+    }
+
+    let ((), allocations) = allocations_during(|| {
+        let block_len = buffer.len();
+        let blocks = SAMPLE_RATE as usize / block_len;
+        for block in 0..blocks {
+            for (index, sample) in buffer.iter_mut().enumerate() {
+                *sample = ((block * block_len + index) as f32 * 0.01).sin() * 0.4;
+            }
+            chain.process_block(&mut buffer);
+        }
+    });
+
+    assert_eq!(
+        allocations, 0,
+        "a ten-stage Processor chain hit the heap {allocations} times on the audio path"
+    );
+}
+
+#[test]
+fn channel_conversion_allocates_nothing_while_processing() {
+    let up = MonoToStereo::new();
+    let down = StereoToMono::new();
+
+    let mono = vec![0.25f32; 512];
+    let mut left = vec![0.0f32; 512];
+    let mut right = vec![0.0f32; 512];
+    let mut folded = vec![0.0f32; 512];
+
+    up.process_block(&mono, &mut left, &mut right);
+    down.process_block(&left, &right, &mut folded);
+
+    let ((), allocations) = allocations_during(|| {
+        let blocks = SAMPLE_RATE as usize / mono.len();
+        for _ in 0..blocks {
+            up.process_block(&mono, &mut left, &mut right);
+            down.process_block(&left, &right, &mut folded);
+        }
+    });
+
+    assert!(folded.iter().all(|sample| sample.is_finite()));
+    assert_eq!(
+        allocations, 0,
+        "the mono/stereo converters hit the heap {allocations} times on the audio path"
     );
 }
 

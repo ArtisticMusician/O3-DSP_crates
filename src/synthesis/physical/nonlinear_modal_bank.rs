@@ -15,7 +15,7 @@
 //! All [`MAX_NL_MODES`] resonators are stored inline in `f64` precision for zero
 //! heap allocations on the audio thread.
 
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::{PI, TAU};
 
 /// Maximum number of nonlinearly coupled resonant modes.
@@ -162,11 +162,11 @@ pub struct NonlinearModalBank {
 
     material: NonlinearModalMaterial,
     topology: CouplingTopology,
-    base_freq_hz: f32,
-    decay_scale: f32,
-    coupling_amount: f32,
-    duffing_amount: f32,
-    damping_brightness: f32,
+    base_freq_smoother: ParameterSmoother,
+    decay_scale_smoother: ParameterSmoother,
+    coupling_smoother: ParameterSmoother,
+    duffing_smoother: ParameterSmoother,
+    damping_brightness_smoother: ParameterSmoother,
 }
 
 impl Default for NonlinearModalBank {
@@ -190,11 +190,11 @@ impl NonlinearModalBank {
             active_modes: 16,
             material,
             topology: CouplingTopology::AllToHighShimmer,
-            base_freq_hz: 220.0,
-            decay_scale: 1.0,
-            coupling_amount: 0.35,
-            duffing_amount: 0.15,
-            damping_brightness: 0.65,
+            base_freq_smoother: ParameterSmoother::new(sr, 15.0, 220.0),
+            decay_scale_smoother: ParameterSmoother::new(sr, 15.0, 1.0),
+            coupling_smoother: ParameterSmoother::new(sr, 10.0, 0.35),
+            duffing_smoother: ParameterSmoother::new(sr, 10.0, 0.15),
+            damping_brightness_smoother: ParameterSmoother::new(sr, 15.0, 0.65),
         };
         bank.set_material(material);
         bank
@@ -276,30 +276,32 @@ impl NonlinearModalBank {
 
     /// Set fundamental base frequency in Hz (`20.0..=8000.0`).
     pub fn set_base_frequency(&mut self, freq_hz: f32) {
-        self.base_freq_hz = sanitize(freq_hz, 220.0, 20.0, 8000.0);
-        self.update_all_coeffs();
+        self.base_freq_smoother
+            .set_target(sanitize(freq_hz, 220.0, 20.0, 8000.0));
     }
 
     /// Set global decay time multiplier (`0.05..=10.0`).
     pub fn set_decay_scale(&mut self, scale: f32) {
-        self.decay_scale = sanitize(scale, 1.0, 0.05, 10.0);
-        self.update_all_coeffs();
+        self.decay_scale_smoother
+            .set_target(sanitize(scale, 1.0, 0.05, 10.0));
     }
 
     /// Set inter-modal nonlinear coupling strength (`0.0..=1.0`).
     pub fn set_coupling_amount(&mut self, amount: f32) {
-        self.coupling_amount = sanitize(amount, 0.35, 0.0, 1.0);
+        self.coupling_smoother
+            .set_target(sanitize(amount, 0.35, 0.0, 1.0));
     }
 
     /// Set amplitude-dependent Duffing pitch shift strength (`0.0..=1.0`).
     pub fn set_duffing_amount(&mut self, amount: f32) {
-        self.duffing_amount = sanitize(amount, 0.15, 0.0, 1.0);
+        self.duffing_smoother
+            .set_target(sanitize(amount, 0.15, 0.0, 1.0));
     }
 
     /// Set high-frequency brightness / damping (`0.0..=1.0`).
     pub fn set_damping_brightness(&mut self, brightness: f32) {
-        self.damping_brightness = sanitize(brightness, 0.65, 0.0, 1.0);
-        self.update_all_coeffs();
+        self.damping_brightness_smoother
+            .set_target(sanitize(brightness, 0.65, 0.0, 1.0));
     }
 
     /// Configure a custom mode at `index` (`0..MAX_NL_MODES`), expanding `active_modes` if needed.
@@ -319,9 +321,9 @@ impl NonlinearModalBank {
         }
         self.modes[index].update_coeffs(
             self.sample_rate,
-            self.base_freq_hz,
-            self.decay_scale,
-            self.damping_brightness,
+            self.base_freq_smoother.current_value(),
+            self.decay_scale_smoother.current_value(),
+            self.damping_brightness_smoother.current_value(),
         );
     }
 
@@ -342,6 +344,18 @@ impl NonlinearModalBank {
     /// Strike the modal body with `velocity` (`0..1.5`), strike `position` (`0..1`),
     /// and mallet `hardness` (`0..1`).
     pub fn strike(&mut self, velocity: f32, position: f32, hardness: f32) {
+        let mut total_energy = 0.0f64;
+        for i in 0..self.active_modes {
+            let m = &self.modes[i];
+            total_energy += m.re * m.re + m.im * m.im;
+        }
+        if total_energy < 1e-12 {
+            self.base_freq_smoother.snap();
+            self.decay_scale_smoother.snap();
+            self.damping_brightness_smoother.snap();
+            self.update_all_coeffs();
+        }
+
         let vel = sanitize(velocity, 0.8, 0.0, 1.5) as f64;
         let pos = sanitize(position, 0.27, 0.01, 0.99) as f64;
         let hard = sanitize(hardness, 0.6, 0.0, 1.0) as f64;
@@ -359,8 +373,14 @@ impl NonlinearModalBank {
         }
     }
 
-    /// Reset all modal resonator states to zero.
+    /// Reset all modal resonator states to zero and snap parameter smoothers.
     pub fn reset(&mut self) {
+        self.base_freq_smoother.snap();
+        self.decay_scale_smoother.snap();
+        self.coupling_smoother.snap();
+        self.duffing_smoother.snap();
+        self.damping_brightness_smoother.snap();
+        self.update_all_coeffs();
         for m in self.modes.iter_mut() {
             m.re = 0.0;
             m.im = 0.0;
@@ -368,12 +388,15 @@ impl NonlinearModalBank {
     }
 
     fn update_all_coeffs(&mut self) {
+        let base_freq = self.base_freq_smoother.current_value();
+        let decay_scale = self.decay_scale_smoother.current_value();
+        let brightness = self.damping_brightness_smoother.current_value();
         for i in 0..self.active_modes {
             self.modes[i].update_coeffs(
                 self.sample_rate,
-                self.base_freq_hz,
-                self.decay_scale,
-                self.damping_brightness,
+                base_freq,
+                decay_scale,
+                brightness,
             );
         }
     }
@@ -381,6 +404,18 @@ impl NonlinearModalBank {
     /// Step all coupled modes forward by one sample with external excitation `input`.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        if self.base_freq_smoother.is_smoothing()
+            || self.decay_scale_smoother.is_smoothing()
+            || self.damping_brightness_smoother.is_smoothing()
+        {
+            self.base_freq_smoother.process_sample();
+            self.decay_scale_smoother.process_sample();
+            self.damping_brightness_smoother.process_sample();
+            self.update_all_coeffs();
+        }
+        let coupling_amount = self.coupling_smoother.process_sample();
+        let duffing_amount = self.duffing_smoother.process_sample();
+
         let ext = (0.5 * (sanitize_sample(left) + sanitize_sample(right))) as f64;
         let n = self.active_modes;
         if n == 0 {
@@ -393,8 +428,8 @@ impl NonlinearModalBank {
             y[i] = self.modes[i].im;
         }
 
-        let coup = self.coupling_amount as f64 * 0.025;
-        let duff_amt = self.duffing_amount as f64 * 0.12;
+        let coup = coupling_amount as f64 * 0.025;
+        let duff_amt = duffing_amount as f64 * 0.12;
         let low_energy_sum: f64 = if n >= 3 {
             y[0] * y[0] + y[1] * y[1] + y[2] * y[2]
         } else {
@@ -537,11 +572,13 @@ mod tests {
         // when coupling_amount > 0 compared to coupling_amount == 0.
         let mut uncoupled = NonlinearModalBank::with_material(48_000.0, NonlinearModalMaterial::MetallicPlate);
         uncoupled.set_coupling_amount(0.0);
+        uncoupled.reset();
         uncoupled.modes[0].re = 0.9;
 
         let mut coupled = NonlinearModalBank::with_material(48_000.0, NonlinearModalMaterial::MetallicPlate);
         coupled.set_coupling_topology(CouplingTopology::AllToHighShimmer);
         coupled.set_coupling_amount(0.95);
+        coupled.reset();
         coupled.modes[0].re = 0.9;
 
         for _ in 0..1024 {

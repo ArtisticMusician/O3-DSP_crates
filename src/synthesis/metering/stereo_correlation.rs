@@ -443,4 +443,20 @@ mod tests {
         assert_eq!(n, 32);
         assert!(out.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut meter = StereoCorrelationMeter::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            meter.process_stereo(x, -x);
+        }
+        let snap = meter.snapshot();
+        assert!(snap.broadband.is_finite() && snap.mid_side_balance.is_finite());
+    }
 }

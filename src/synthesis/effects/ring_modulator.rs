@@ -1,5 +1,5 @@
 use crate::synthesis::math_utils::TWO_PI;
-use crate::synthesis::utils::parameter_smoother::ParameterSmoother;
+use crate::synthesis::utils::{parameter_smoother::ParameterSmoother, Processor};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CarrierShape {
@@ -140,6 +140,13 @@ impl RingModulator {
             *l_out = l;
             *r_out = r;
         }
+    }
+}
+
+impl Processor for RingModulator {
+    #[inline(always)]
+    fn process_sample(&mut self, sample: f32) -> f32 {
+        self.process(sample)
     }
 }
 

@@ -163,11 +163,13 @@ impl Convolver {
     /// Convolve one sample.
     #[inline]
     pub fn process_sample(&mut self, input: f32) -> f32 {
-        match &mut self.inner {
+        let input = if input.is_finite() { input } else { 0.0 };
+        let out = match &mut self.inner {
             ConvolverInner::Direct(convolver) => convolver.process_sample(input),
             ConvolverInner::Partitioned(convolver) => convolver.process_sample(input),
             ConvolverInner::ZeroLatency(convolver) => convolver.process_sample(input),
-        }
+        };
+        if out.is_finite() { out } else { 0.0 }
     }
 
     /// Convolve a block into a separate output slice.
@@ -473,5 +475,20 @@ mod tests {
 
         let first = convolver.process_sample(1.0);
         assert!((first - ir[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let ir = [0.5, -0.25, 0.125];
+        let mut convolver = Convolver::new(&ir);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else if i == 17 { f32::INFINITY } else { r };
+            assert!(convolver.process_sample(x).is_finite());
+        }
     }
 }

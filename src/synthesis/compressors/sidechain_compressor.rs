@@ -11,6 +11,7 @@
 
 use super::sidechain_detector::SidechainDetector;
 use crate::synthesis::math_utils::{db_to_linear_approx, linear_to_db_approx};
+use crate::synthesis::utils::ParameterSmoother;
 
 /// Stereo sidechain compressor.
 #[derive(Debug, Clone)]
@@ -23,7 +24,7 @@ pub struct SidechainCompressor {
     attack_coef: f32,
     release_coef: f32,
     envelope_db: f32,
-    makeup_linear: f32,
+    makeup_smoother: ParameterSmoother,
     sample_rate: f32,
 }
 
@@ -45,7 +46,7 @@ impl SidechainCompressor {
             attack_coef: 0.0,
             release_coef: 0.0,
             envelope_db: 0.0,
-            makeup_linear: 1.0,
+            makeup_smoother: ParameterSmoother::new(sample_rate, 10.0, 1.0),
             sample_rate,
         };
         compressor.set_attack_ms(10.0);
@@ -97,7 +98,8 @@ impl SidechainCompressor {
 
     /// Set the makeup gain.
     pub fn set_makeup_db(&mut self, makeup_db: f32) {
-        self.makeup_linear = db_to_linear_approx(makeup_db.max(-48.0).min(48.0));
+        self.makeup_smoother
+            .set_target(db_to_linear_approx(makeup_db.max(-48.0).min(48.0)));
     }
 
     /// High-pass the key so bass content does not trigger the compressor.
@@ -131,6 +133,7 @@ impl SidechainCompressor {
     pub fn reset(&mut self) {
         self.detector.reset();
         self.envelope_db = 0.0;
+        self.makeup_smoother.snap();
     }
 
     /// Process one stereo frame with a stereo key.
@@ -142,6 +145,8 @@ impl SidechainCompressor {
         key_left: f32,
         key_right: f32,
     ) -> (f32, f32) {
+        let main_left = if main_left.is_finite() { main_left } else { 0.0 };
+        let main_right = if main_right.is_finite() { main_right } else { 0.0 };
         let level_db = self.detector.process_stereo(key_left, key_right);
         let over = level_db - self.threshold_db;
 
@@ -165,10 +170,21 @@ impl SidechainCompressor {
         } else {
             self.release_coef
         };
-        self.envelope_db = coefficient * self.envelope_db + (1.0 - coefficient) * target_db;
+        let next_env = coefficient * self.envelope_db + (1.0 - coefficient) * target_db;
+        self.envelope_db = if !next_env.is_finite() || next_env.abs() < 1e-20 {
+            0.0
+        } else {
+            next_env
+        };
 
-        let gain = db_to_linear_approx(-self.envelope_db) * self.makeup_linear;
-        (main_left * gain, main_right * gain)
+        let makeup = self.makeup_smoother.process_sample();
+        let gain = db_to_linear_approx(-self.envelope_db) * makeup;
+        let out_l = main_left * gain;
+        let out_r = main_right * gain;
+        (
+            if out_l.is_finite() { out_l } else { 0.0 },
+            if out_r.is_finite() { out_r } else { 0.0 },
+        )
     }
 
     /// Process one mono frame with a mono key.
@@ -456,5 +472,20 @@ mod tests {
         assert!(compressor.gain_reduction_db() > 1.0);
         compressor.reset();
         assert_eq!(compressor.gain_reduction_db(), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut comp = SidechainCompressor::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = comp.process_sample(x, -x, r, x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

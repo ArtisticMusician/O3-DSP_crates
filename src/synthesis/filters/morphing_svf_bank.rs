@@ -17,6 +17,15 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// Signal routing across active bands in [`MorphingSvfBank`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SvfBankRouting {
@@ -48,8 +57,8 @@ impl TptSvfBand {
         let v3 = x - self.ic2eq;
         let v1 = a1 * self.ic1eq + a2 * v3;
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
 
         let lp = v2;
         let bp = k * v1; // Unity-gain at resonance
@@ -334,5 +343,49 @@ mod tests {
         let f0 = bank4.band_frequency(0).unwrap();
         let f3 = bank4.band_frequency(3).unwrap();
         assert!((f3 / f0 - 4.0).abs() < 0.2, "expected 2-octave spread: {f0}..{f3}");
+    }
+
+    #[test]
+    fn silence_dc_and_extreme_nan_stay_finite() {
+        let sr = 48_000.0;
+        let mut bank = MorphingSvfBank::new(sr, 4);
+        for _ in 0..256 {
+            assert_eq!(bank.process_sample(0.0), 0.0);
+        }
+        bank.set_cutoff_hz(f32::NAN);
+        bank.set_q(f32::INFINITY);
+        bank.set_morph(f32::NEG_INFINITY);
+        bank.set_spread_octaves(f32::NAN);
+        assert!(bank.process_sample(f32::NAN).is_finite());
+        assert!(bank.process_sample(f32::INFINITY).is_finite());
+        for _ in 0..1024 {
+            assert!(bank.process_sample(1.0).is_finite());
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let sr = 48_000.0;
+        let mut bank = MorphingSvfBank::new(sr, 8);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            if i % 256 == 0 {
+                bank.set_cutoff_hz(200.0 + (r + 1.0) * 4000.0);
+                bank.set_morph((r + 1.0) * 1.5);
+                bank.set_q(0.5 + (r + 1.0) * 4.0);
+                bank.set_routing(if (state & 1) == 0 {
+                    SvfBankRouting::Parallel
+                } else {
+                    SvfBankRouting::Serial
+                });
+            }
+            let x = if i % 509 == 13 { f32::NAN } else { r };
+            let y = bank.process_sample(x);
+            assert!(y.is_finite(), "non-finite at {i}: {y}");
+        }
     }
 }

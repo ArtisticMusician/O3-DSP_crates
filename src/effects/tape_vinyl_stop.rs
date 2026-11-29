@@ -455,4 +455,23 @@ mod tests {
             assert!(y.is_finite());
         }
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut tape = TapeVinylStop::new(48_000.0, 0.5);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            if i == 1024 {
+                tape.trigger_stop();
+            } else if i == 2048 {
+                tape.trigger_start();
+            }
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(tape.process_sample(x).is_finite());
+        }
+    }
 }

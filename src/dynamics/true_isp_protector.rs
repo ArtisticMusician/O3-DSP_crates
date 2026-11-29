@@ -10,7 +10,7 @@
 
 use crate::synthesis::math_utils::{db_to_linear_approx, linear_to_db_approx};
 use crate::synthesis::metering::TruePeakMeter;
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 
 const TAPS_PER_PHASE: usize = 12;
 const PHASES: usize = 4;
@@ -34,6 +34,15 @@ fn sanitize_sample(x: f32) -> f32 {
         x
     } else {
         0.0
+    }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
     }
 }
 
@@ -119,7 +128,7 @@ pub struct TrueIspProtector {
 
     ceiling_dbtp: f32,
     ceiling_lin: f32,
-    input_gain_lin: f32,
+    input_gain_smoother: ParameterSmoother,
     lookahead_ms: f32,
     lookahead_samples: usize,
     max_lookahead_samples: usize,
@@ -171,7 +180,7 @@ impl TrueIspProtector {
             det_r: PolyphaseDetector::default(),
             ceiling_dbtp: -1.0,
             ceiling_lin: 10.0f32.powf(-1.0 / 20.0),
-            input_gain_lin: 1.0,
+            input_gain_smoother: ParameterSmoother::new(sr, 10.0, 1.0),
             lookahead_ms: 2.0,
             lookahead_samples: 0,
             max_lookahead_samples: max_la,
@@ -257,11 +266,13 @@ impl TrueIspProtector {
     /// Set pre-limiter input drive/gain in dB (`-24.0..=24.0`, default `0.0`).
     pub fn set_input_gain_db(&mut self, db: f32) {
         let g = sanitize(db, 0.0, -24.0, 24.0);
-        self.input_gain_lin = db_to_linear_approx(g);
+        self.input_gain_smoother
+            .set_target(db_to_linear_approx(g));
     }
 
     /// Clear all delay lines, detector histories, and envelope state.
     pub fn reset(&mut self) {
+        self.input_gain_smoother.snap();
         self.det_l.reset();
         self.det_r.reset();
         self.delay_l.fill(0.0);
@@ -314,8 +325,9 @@ impl TrueIspProtector {
     /// Process one stereo sample pair with zero heap allocations.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let in_l = sanitize_sample(left) * self.input_gain_lin;
-        let in_r = sanitize_sample(right) * self.input_gain_lin;
+        let input_gain = self.input_gain_smoother.process_sample();
+        let in_l = sanitize_sample(left) * input_gain;
+        let in_r = sanitize_sample(right) * input_gain;
 
         let delay_len = self.delay_l.len();
         self.delay_l[self.delay_write] = in_l;
@@ -346,8 +358,9 @@ impl TrueIspProtector {
         if min_gain < self.env_gain {
             self.env_gain = min_gain;
         } else {
-            self.env_gain =
-                self.release_coef * self.env_gain + (1.0 - self.release_coef) * min_gain;
+            self.env_gain = flush_denormal(
+                self.release_coef * self.env_gain + (1.0 - self.release_coef) * min_gain,
+            );
         }
 
         // Causal moving-average smoothing over lookahead_samples.
@@ -470,6 +483,21 @@ mod tests {
         for _ in 0..256 {
             let (l, r) = lim.process_stereo(f32::NAN, f32::INFINITY);
             assert!(l.is_finite() && r.is_finite());
+        }
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut lim = TrueIspProtector::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r * 2.0 };
+            let (l, r_out) = lim.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
         }
     }
 }

@@ -17,6 +17,17 @@
 //! allocation-free.
 
 use crate::synthesis::filters::{CrossoverOrder, LinkwitzRileyCrossover};
+use crate::synthesis::utils::ParameterSmoother;
+
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
 use crate::synthesis::math_utils::{
     db_to_linear_approx, linear_to_db_approx,
 };
@@ -38,7 +49,7 @@ struct BandCompressor {
     rms_coef: f32,
     rms_state: f32,
     envelope_db: f32,
-    makeup_linear: f32,
+    makeup_smoother: ParameterSmoother,
     enabled: bool,
 }
 
@@ -54,7 +65,7 @@ impl BandCompressor {
             rms_coef: 0.0,
             rms_state: 0.0,
             envelope_db: 0.0,
-            makeup_linear: 1.0,
+            makeup_smoother: ParameterSmoother::new(sample_rate, 10.0, 1.0),
             enabled: true,
         };
         compressor.set_attack_ms(sample_rate, 10.0);
@@ -97,6 +108,7 @@ impl BandCompressor {
     fn reset(&mut self) {
         self.rms_state = 0.0;
         self.envelope_db = 0.0;
+        self.makeup_smoother.snap();
     }
 
     #[inline(always)]
@@ -111,7 +123,8 @@ impl BandCompressor {
         }
 
         let power = 0.5 * (left * left + right * right);
-        self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+        self.rms_state =
+            flush_denormal(self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power);
         let level_db = linear_to_db_approx(self.rms_state.sqrt());
         let over = level_db - self.threshold_db;
 
@@ -135,9 +148,12 @@ impl BandCompressor {
         } else {
             self.release_coef
         };
-        self.envelope_db = coefficient * self.envelope_db + (1.0 - coefficient) * target_db;
+        self.envelope_db = flush_denormal(
+            coefficient * self.envelope_db + (1.0 - coefficient) * target_db,
+        );
 
-        let gain = db_to_linear_approx(-self.envelope_db) * self.makeup_linear;
+        let makeup = self.makeup_smoother.process_sample();
+        let gain = db_to_linear_approx(-self.envelope_db) * makeup;
         (left * gain, right * gain)
     }
 }
@@ -305,7 +321,9 @@ impl MultibandCompressor {
     /// Set the makeup gain for one band.
     pub fn set_band_makeup_db(&mut self, band: usize, makeup_db: f32) {
         if let Some(compressor) = self.bands.get_mut(band) {
-            compressor.makeup_linear = db_to_linear_approx(makeup_db.max(-48.0).min(48.0));
+            compressor
+                .makeup_smoother
+                .set_target(db_to_linear_approx(makeup_db.max(-48.0).min(48.0)));
         }
     }
 
@@ -364,6 +382,8 @@ impl MultibandCompressor {
     /// Process one stereo sample.
     #[inline]
     pub fn process_sample(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let mut left_bands = [0.0; MAX_MULTIBAND_BANDS];
         let mut right_bands = [0.0; MAX_MULTIBAND_BANDS];
         self.left.split_into(left, &mut left_bands);
@@ -377,7 +397,7 @@ impl MultibandCompressor {
             output_left += band_left;
             output_right += band_right;
         }
-        (output_left, output_right)
+        (sanitize_sample(output_left), sanitize_sample(output_right))
     }
 
     /// Process a stereo block in place.

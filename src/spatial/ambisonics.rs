@@ -625,4 +625,22 @@ mod tests {
         codec.decode_sample(&b, &mut spk);
         assert!(spk[..codec.speaker_count()].iter().all(|v| v.is_finite()));
     }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let codec = AmbisonicsCodec::from_preset(AmbisonicsOrder::Third, SpeakerArrayPreset::Cube3D);
+        let mut b = [0.0_f32; MAX_AMBISONIC_CHANNELS];
+        let mut spk = [0.0_f32; MAX_AMBISONIC_SPEAKERS];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..1_024 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 127 == 5 { f32::NAN } else { r };
+            codec.encode_sample(x, r * 180.0, r * 90.0, &mut b);
+            codec.decode_sample(&b, &mut spk);
+            assert!(spk[..codec.speaker_count()].iter().all(|v| v.is_finite()));
+        }
+    }
 }

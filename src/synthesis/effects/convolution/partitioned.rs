@@ -115,6 +115,7 @@ impl PartitionedConvolver {
     /// method returns zero.
     #[inline]
     pub fn process_sample(&mut self, input: f32) -> f32 {
+        let input = if input.is_finite() { input } else { 0.0 };
         let output = if self.output_available > 0 {
             let value = self.output_buffer[self.output_read];
             self.output_read += 1;
@@ -131,7 +132,7 @@ impl PartitionedConvolver {
             self.input_fill = 0;
         }
 
-        output
+        if output.is_finite() { output } else { 0.0 }
     }
 
     /// Convolve a block into a separate output slice.
@@ -607,5 +608,20 @@ mod tests {
             worst = worst.max((actual[index] - reference).abs());
         }
         assert!(worst < 5e-4, "long IR drifted by {worst}");
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let ir = [0.5, -0.25, 0.125, -0.0625];
+        let mut convolver = PartitionedConvolver::new(&ir, 32);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            assert!(convolver.process_sample(x).is_finite());
+        }
     }
 }

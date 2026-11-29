@@ -17,7 +17,7 @@
 //!   Karplus-Strong loop filter.
 //! - **Zero-Allocation Real-Time Safety**: All delay buffers live inline in `[f32; N]`.
 
-use crate::synthesis::utils::{HermiteInterpolator, Processor};
+use crate::synthesis::utils::{HermiteInterpolator, ParameterSmoother, Processor};
 
 /// Recommended default delay buffer capacity for [`SympatheticWaveguide`] (~23 Hz at 48 kHz).
 pub const DEFAULT_WAVEGUIDE_MAX_DELAY: usize = 2048;
@@ -60,8 +60,8 @@ pub struct WaveguideString<const N: usize> {
     lp_state: f32,
     dc_x1: f32,
     dc_y1: f32,
-    delay_samples: f32,
-    damping: f32,
+    delay_smoother: ParameterSmoother,
+    damping_smoother: ParameterSmoother,
 }
 
 impl<const N: usize> Default for WaveguideString<N> {
@@ -74,7 +74,8 @@ impl<const N: usize> WaveguideString<N> {
     /// Creates a new cleared waveguide string tuned to a safe default delay.
     pub const fn new() -> Self {
         let default_delay = if N > 6 {
-            64.0_f32.min((N - 4) as f32)
+            let max_d = (N - 4) as f32;
+            if 64.0 < max_d { 64.0 } else { max_d }
         } else if N > 1 {
             (N - 1) as f32
         } else {
@@ -86,8 +87,8 @@ impl<const N: usize> WaveguideString<N> {
             lp_state: 0.0,
             dc_x1: 0.0,
             dc_y1: 0.0,
-            delay_samples: default_delay,
-            damping: 0.992,
+            delay_smoother: ParameterSmoother::new_with_coef(0.002_081_16, default_delay),
+            damping_smoother: ParameterSmoother::new_with_coef(0.002_081_16, 0.992),
         }
     }
 
@@ -95,31 +96,40 @@ impl<const N: usize> WaveguideString<N> {
     pub fn tune(&mut self, sample_rate: f32, freq_hz: f32, damping: f32) {
         let sr = sanitize(sample_rate, 48_000.0, 1.0, 384_000.0);
         let f = sanitize(freq_hz, 220.0, 20.0, sr * 0.45);
-        self.damping = sanitize(damping, 0.992, 0.85, 0.9995);
+        let damp = sanitize(damping, 0.992, 0.85, 0.9995);
 
-        if N >= 6 {
+        let delay = if N >= 6 {
             let max_d = (N - 4) as f32;
             // Compensate 0.5-sample group delay of the 2-point Karplus-Strong average.
-            self.delay_samples = (sr / f - 0.5).clamp(2.0, max_d);
+            (sr / f - 0.5).clamp(2.0, max_d)
         } else if N >= 2 {
-            self.delay_samples = (sr / f).clamp(1.0, (N - 1) as f32);
+            (sr / f).clamp(1.0, (N - 1) as f32)
         } else {
-            self.delay_samples = 0.0;
+            0.0
+        };
+
+        self.delay_smoother.set_time(sr, 10.0);
+        self.damping_smoother.set_time(sr, 10.0);
+        self.delay_smoother.set_target(delay);
+        self.damping_smoother.set_target(damp);
+        if self.lp_state == 0.0 && self.dc_y1 == 0.0 {
+            self.delay_smoother.snap();
+            self.damping_smoother.snap();
         }
     }
 
     #[inline(always)]
-    fn read_delay_raw(&self) -> f32 {
+    fn read_delay_raw(&self, delay_samples: f32) -> f32 {
         if N == 0 {
             return 0.0;
         }
         if N < 6 {
-            let int_d = (self.delay_samples as usize).min(N - 1);
+            let int_d = (delay_samples as usize).min(N - 1);
             let read_idx = (self.idx + N - int_d) % N;
             return self.buf[read_idx];
         }
 
-        let d = self.delay_samples.clamp(2.0, (N - 4) as f32);
+        let d = delay_samples.clamp(2.0, (N - 4) as f32);
         let int_d = d.floor() as usize;
         let frac = d - (int_d as f32);
 
@@ -143,12 +153,14 @@ impl<const N: usize> WaveguideString<N> {
         if N == 0 {
             return 0.0;
         }
-        let delayed = self.read_delay_raw();
+        let delay_samples = self.delay_smoother.process_sample();
+        let damping = self.damping_smoother.process_sample();
+        let delayed = self.read_delay_raw(delay_samples);
         self.lp_state = flush_denormal(0.5 * (delayed + self.lp_state));
         let dc = self.lp_state - self.dc_x1 + 0.996 * self.dc_y1;
         self.dc_x1 = self.lp_state;
         self.dc_y1 = flush_denormal(dc);
-        dc * self.damping
+        dc * damping
     }
 
     /// Writes `feedback_plus_excite` into the delay line (soft-limited) and advances index.
@@ -173,6 +185,8 @@ impl<const N: usize> WaveguideString<N> {
 
     /// Clears the delay buffer and all filter states.
     pub fn clear(&mut self) {
+        self.delay_smoother.snap();
+        self.damping_smoother.snap();
         self.buf.fill(0.0);
         self.idx = 0;
         self.lp_state = 0.0;
@@ -186,7 +200,7 @@ impl<const N: usize> WaveguideString<N> {
 pub struct SympatheticWaveguide<const MAX_DELAY: usize> {
     strings: [WaveguideString<MAX_DELAY>; 4],
     last_outputs: [f32; 4],
-    coupling: f32,
+    coupling_smoother: ParameterSmoother,
 }
 
 impl<const MAX_DELAY: usize> Default for SympatheticWaveguide<MAX_DELAY> {
@@ -201,7 +215,7 @@ impl<const MAX_DELAY: usize> SympatheticWaveguide<MAX_DELAY> {
         Self {
             strings: [WaveguideString::new(); 4],
             last_outputs: [0.0; 4],
-            coupling: 0.04,
+            coupling_smoother: ParameterSmoother::new_with_coef(0.002_081_16, 0.04),
         }
     }
 
@@ -215,6 +229,8 @@ impl<const MAX_DELAY: usize> SympatheticWaveguide<MAX_DELAY> {
         damping: f32,
         coupling: f32,
     ) {
+        let sr = sanitize(sample_rate, 48_000.0, 1.0, 384_000.0);
+        self.coupling_smoother.set_time(sr, 10.0);
         let root = sanitize(root_hz, 220.0, 20.0, 10_000.0);
         for i in 0..4 {
             let r = sanitize(ratios[i], 1.0, 0.1, 16.0);
@@ -228,7 +244,8 @@ impl<const MAX_DELAY: usize> SympatheticWaveguide<MAX_DELAY> {
     /// `0.0` isolates the four strings completely; `1.0` applies a full lossless
     /// Householder reflection across the bridge.
     pub fn set_coupling(&mut self, coupling: f32) {
-        self.coupling = sanitize(coupling, 0.04, 0.0, 1.0);
+        self.coupling_smoother
+            .set_target(sanitize(coupling, 0.04, 0.0, 1.0));
     }
 
     /// Returns the most recent output of each of the four strings.
@@ -254,7 +271,8 @@ impl<const MAX_DELAY: usize> SympatheticWaveguide<MAX_DELAY> {
         // Strictly passive Householder-blended scattering:
         // scattered_i = out_i + 2 * c * (mean - out_i), c in [0, 1]
         let mean = 0.25 * (outs[0] + outs[1] + outs[2] + outs[3]);
-        let k = 2.0 * self.coupling;
+        let coupling = self.coupling_smoother.process_sample();
+        let k = 2.0 * coupling;
 
         let mut mix = 0.0f32;
         for i in 0..4 {
@@ -275,6 +293,7 @@ impl<const MAX_DELAY: usize> SympatheticWaveguide<MAX_DELAY> {
 
     /// Clears all string delay lines and outputs.
     pub fn reset(&mut self) {
+        self.coupling_smoother.snap();
         for s in &mut self.strings {
             s.clear();
         }
@@ -371,6 +390,7 @@ mod tests {
 
         let mut isolated = coupled;
         isolated.set_coupling(0.0);
+        isolated.reset();
 
         let mut max_coupled_s1 = 0.0f32;
         let mut max_isolated_s1 = 0.0f32;

@@ -19,6 +19,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Sideband selection for [`FrequencyShifter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebandMode {
@@ -66,9 +76,9 @@ impl HilbertAllpass2 {
         let y = self.c * (x + self.y2) - self.x2;
         self.x2 = self.x1;
         self.x1 = x;
-        self.y2 = self.y1;
-        self.y1 = y;
-        y
+        self.y2 = flush_denormal(self.y1);
+        self.y1 = flush_denormal(y);
+        self.y1
     }
 }
 
@@ -230,6 +240,8 @@ impl FrequencyShifter {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let shift = self.shift_hz.process_sample();
         let fb = self.feedback.process_sample();
         let mix = self.mix.process_sample();
@@ -252,18 +264,19 @@ impl FrequencyShifter {
         let wet_l = self.dc_l.process(raw_l);
         let wet_r = self.dc_r.process(raw_r);
 
-        self.fb_l = wet_l.tanh();
-        self.fb_r = wet_r.tanh();
+        self.fb_l = flush_denormal(wet_l.tanh());
+        self.fb_r = flush_denormal(wet_r.tanh());
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
     /// Process one mono sample.
     #[inline(always)]
     pub fn process_mono(&mut self, sample: f32) -> f32 {
+        let sample = sanitize_sample(sample);
         let shift = self.shift_hz.process_sample();
         let fb = self.feedback.process_sample();
         let mix = self.mix.process_sample();
@@ -277,9 +290,9 @@ impl FrequencyShifter {
         let (il, ql) = self.hilbert_l.process(sample + self.fb_l * fb);
         let raw = Self::shift_pair(il, ql, cos_w, sin_w, self.mode, false);
         let wet = self.dc_l.process(raw);
-        self.fb_l = wet.tanh();
+        self.fb_l = flush_denormal(wet.tanh());
 
-        sample * (1.0 - mix) + wet * mix
+        sanitize_sample(sample * (1.0 - mix) + wet * mix)
     }
 
     /// Process a stereo block in place.
@@ -390,5 +403,20 @@ mod tests {
 
         fs.reset();
         assert_eq!(fs.process_stereo(0.0, 0.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut fs = FrequencyShifter::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = fs.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

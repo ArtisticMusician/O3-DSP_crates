@@ -293,6 +293,7 @@ impl PitchShifter {
 
 impl Processor for PitchShifter {
     fn process_sample(&mut self, sample: f32) -> f32 {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let ratio = self.ratio.process_sample();
         let _ = self.engine.push_sample(sample);
         let hop = self.engine.hop();
@@ -306,7 +307,8 @@ impl Processor for PitchShifter {
             let _ = self.engine.synthesize(hop);
         }
 
-        self.engine.pull_output().unwrap_or(0.0)
+        let out = self.engine.pull_output().unwrap_or(0.0);
+        if out.is_finite() { out } else { 0.0 }
     }
 }
 

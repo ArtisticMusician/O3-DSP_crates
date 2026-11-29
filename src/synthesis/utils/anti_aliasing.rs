@@ -8,7 +8,7 @@
 //!   ramp-corner correction residuals for oscillators and waveshapers.
 
 use crate::synthesis::effects::oversampler::{Oversampler, OversamplingFactor};
-use crate::synthesis::utils::Processor;
+use crate::synthesis::utils::{ParameterSmoother, Processor};
 use std::f32::consts::{FRAC_2_PI, FRAC_PI_2, LN_2};
 
 /// Zero-allocation stereo oversampler for nonlinear stereo closures.
@@ -97,7 +97,7 @@ pub enum AdaaCurve {
 #[derive(Debug, Clone, Copy)]
 pub struct Adaa1 {
     curve: AdaaCurve,
-    drive: f32,
+    drive_smoother: ParameterSmoother,
     x_prev: f32,
     f1_prev: f32,
     initialized: bool,
@@ -114,7 +114,7 @@ impl Adaa1 {
     pub fn new(curve: AdaaCurve) -> Self {
         Self {
             curve,
-            drive: 1.0,
+            drive_smoother: ParameterSmoother::new(48_000.0, 10.0, 1.0),
             x_prev: 0.0,
             f1_prev: 0.0,
             initialized: false,
@@ -123,11 +123,12 @@ impl Adaa1 {
 
     /// Set linear pre-shaper drive (`0.01..=100.0`).
     pub fn set_drive(&mut self, drive: f32) {
-        self.drive = if drive.is_finite() {
+        let d = if drive.is_finite() {
             drive.max(0.01).min(100.0)
         } else {
             1.0
         };
+        self.drive_smoother.set_target(d);
     }
 
     /// Select built-in [`AdaaCurve`].
@@ -136,8 +137,9 @@ impl Adaa1 {
         self.initialized = false;
     }
 
-    /// Clear previous sample state.
+    /// Clear previous sample state and snap parameter smoothers.
     pub fn reset(&mut self) {
+        self.drive_smoother.snap();
         self.x_prev = 0.0;
         self.f1_prev = 0.0;
         self.initialized = false;
@@ -197,8 +199,9 @@ impl Adaa1 {
     /// Process one sample using the configured [`AdaaCurve`].
     #[inline]
     pub fn process(&mut self, input: f32) -> f32 {
+        let drive = self.drive_smoother.process_sample();
         let x = if input.is_finite() {
-            (input * self.drive).clamp(-1e6, 1e6)
+            (input * drive).clamp(-1e6, 1e6)
         } else {
             0.0
         };
@@ -375,5 +378,22 @@ mod tests {
         assert_eq!(poly_blep(0.5, 0.01), 0.0);
         assert_eq!(poly_blamp(0.5, 0.01), 0.0);
         assert!(poly_blep(0.005, 0.01).abs() > 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut os = StereoOversampler::new(crate::synthesis::effects::OversamplingFactor::X4);
+        let mut adaa = Adaa1::new(AdaaCurve::Tanh);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 4.0 - 2.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let y = adaa.process(x);
+            let (l, r_out) = os.process_stereo(x, -x, |s| s.tanh());
+            assert!(y.is_finite() && l.is_finite() && r_out.is_finite());
+        }
     }
 }

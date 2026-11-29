@@ -113,13 +113,15 @@ impl MidSideProcessor {
     pub fn process_frame(&mut self, frame: MidSideFrame) -> MidSideFrame {
         let mid_gain = self.mid_gain.process_sample();
         let side_gain = self.side_gain.process_sample();
+        let m_in = if frame.mid.is_finite() { frame.mid } else { 0.0 };
+        let s_in = if frame.side.is_finite() { frame.side } else { 0.0 };
         let mid = if self.mid_active() {
-            frame.mid * mid_gain
+            m_in * mid_gain
         } else {
             0.0
         };
         let side = if self.side_active() {
-            frame.side * side_gain
+            s_in * side_gain
         } else {
             0.0
         };
@@ -371,5 +373,20 @@ mod tests {
         assert!(processor.side_active());
         assert!((processor.mid_gain_db()).abs() < 1e-5);
         assert!((processor.side_gain_db()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut proc = MidSideProcessor::new(48_000.0);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = proc.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

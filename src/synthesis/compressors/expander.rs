@@ -18,6 +18,16 @@ fn sanitize(value: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() { x } else { 0.0 }
+}
+
+#[inline(always)]
+fn flush_denormal(x: f32) -> f32 {
+    if !x.is_finite() || x.abs() < 1e-20 { 0.0 } else { x }
+}
+
 /// Expansion direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ExpanderMode {
@@ -190,12 +200,16 @@ impl Expander {
     /// Process one stereo sample pair.
     #[inline]
     pub fn process_sample(&mut self, left: f32, right: f32) -> (f32, f32) {
+        let left = sanitize_sample(left);
+        let right = sanitize_sample(right);
         let mix = self.mix.process_sample();
 
         let level_db = match self.detector_mode {
             DetectorMode::Rms => {
                 let power = 0.5 * (left * left + right * right);
-                self.rms_state = self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power;
+                self.rms_state = flush_denormal(
+                    self.rms_coef * self.rms_state + (1.0 - self.rms_coef) * power,
+                );
                 linear_to_db_approx(self.rms_state.sqrt())
             }
             DetectorMode::Peak => linear_to_db_approx(left.abs().max(right.abs())),
@@ -218,15 +232,15 @@ impl Expander {
         } else {
             self.release_coef
         };
-        self.envelope_db = coef * self.envelope_db + (1.0 - coef) * target_db;
+        self.envelope_db = flush_denormal(coef * self.envelope_db + (1.0 - coef) * target_db);
 
         let gain = db_to_linear_approx(self.envelope_db) * self.makeup_linear;
         let wet_l = left * gain;
         let wet_r = right * gain;
 
         (
-            left * (1.0 - mix) + wet_l * mix,
-            right * (1.0 - mix) + wet_r * mix,
+            sanitize_sample(left * (1.0 - mix) + wet_l * mix),
+            sanitize_sample(right * (1.0 - mix) + wet_r * mix),
         )
     }
 
@@ -345,5 +359,20 @@ mod tests {
 
         exp.reset();
         assert_eq!(exp.gain_change_db(), 0.0);
+    }
+
+    #[test]
+    fn randomized_stress_stays_finite_and_bounded() {
+        let mut exp = Expander::new(48_000.0, ExpanderMode::Downward);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = exp.process_sample(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
+        }
     }
 }

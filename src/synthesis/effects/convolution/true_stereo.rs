@@ -86,9 +86,14 @@ impl TrueStereoConvolver {
     /// Convolve one stereo frame through the four-IR matrix.
     #[inline]
     pub fn process_stereo(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let left_out = self.ll.process_sample(left) + self.rl.process_sample(right);
-        let right_out = self.lr.process_sample(left) + self.rr.process_sample(right);
-        (left_out, right_out)
+        let l_in = if left.is_finite() { left } else { 0.0 };
+        let r_in = if right.is_finite() { right } else { 0.0 };
+        let left_out = self.ll.process_sample(l_in) + self.rl.process_sample(r_in);
+        let right_out = self.lr.process_sample(l_in) + self.rr.process_sample(r_in);
+        (
+            if left_out.is_finite() { left_out } else { 0.0 },
+            if right_out.is_finite() { right_out } else { 0.0 },
+        )
     }
 
     /// Convolve separate left/right blocks into separate output blocks.
@@ -421,6 +426,21 @@ mod tests {
         assert!(convolver.is_empty());
         for _ in 0..64 {
             assert_eq!(convolver.process_stereo(1.0, -1.0), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn extreme_nan_and_randomized_stress_stay_finite() {
+        let mut convolver = TrueStereoConvolver::new(&[0.5], &[0.25], &[0.125], &[0.5]);
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for i in 0..4_096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let r = ((state >> 40) as f32) * (1.0 / 16_777_216.0) * 2.0 - 1.0;
+            let x = if i % 503 == 11 { f32::NAN } else { r };
+            let (l, r_out) = convolver.process_stereo(x, -x);
+            assert!(l.is_finite() && r_out.is_finite());
         }
     }
 }

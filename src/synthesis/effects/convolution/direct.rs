@@ -68,6 +68,7 @@ impl DirectConvolver {
             return 0.0;
         }
 
+        let input = if input.is_finite() { input } else { 0.0 };
         let write = self.write_pos;
         self.history[write] = input;
         self.history[write + self.capacity] = input;
@@ -79,7 +80,7 @@ impl DirectConvolver {
         let output = dot_product(&self.ir_reversed, &self.history[start..start + length]);
 
         self.write_pos = (write + 1) & self.mask;
-        output
+        if output.is_finite() { output } else { 0.0 }
     }
 
     /// Convolve a block into a separate output slice.
