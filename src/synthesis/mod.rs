@@ -8,3 +8,6 @@ pub mod modulators;
 pub mod oscillators;
 pub mod spectral;
 pub mod utils;
+pub mod physical;
+#[path = "Fringe/mod.rs"]
+pub mod fringe;

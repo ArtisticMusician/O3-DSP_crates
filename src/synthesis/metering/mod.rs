@@ -9,3 +9,4 @@ pub use peak_meter::PeakMeter;
 pub use rms_meter::RmsMeter;
 pub use true_peak_meter::TruePeakMeter;
 pub use vu_meter::VuMeter;
+pub mod stereo_correlation;

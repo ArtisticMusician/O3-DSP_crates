@@ -96,3 +96,4 @@ mod tests {
         assert!(output.iter().all(|s| s.is_finite()), "additive output went non-finite");
     }
 }
+pub mod scanned_wavetable_osc;

@@ -12,3 +12,11 @@ pub use common::integration::iterator::ProcessorIterator;
 
 #[cfg(feature = "dasp_support")]
 pub use common::integration::dasp::{DaspEffectAdapter, DaspGeneratorAdapter};
+pub mod analysis;
+pub mod distortion;
+pub mod effects;
+pub mod spatial;
+pub mod dynamics;
+pub mod spectral;
+pub mod modulation;
+pub mod granular;

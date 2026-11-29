@@ -13,3 +13,4 @@ pub use xy_pad::{XYPad, XYPadOutput};
 pub use sample_and_hold::SampleAndHold;
 pub use audio_rate::{AudioRateModulator, AudioRateWaveform};
 pub use step_sequencer::StepSequencer;
+pub mod cellular_automata;

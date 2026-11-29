@@ -6,6 +6,7 @@
 pub mod aiff;
 pub mod edit;
 pub mod wav;
+pub mod graph;
 
 use std::fmt;
 

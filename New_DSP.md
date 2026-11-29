@@ -416,3 +416,66 @@ Additive `mod.rs` edits:
   no-alloc tests passed, 5 existing no-alloc tests passed, 3 Phase 2 no-alloc tests passed, 3 Phase 3
   no-alloc tests passed, 3 Phase 4 no-alloc tests passed, 2 Phase 5 no-alloc tests passed, and 2
   doctests passed (0 warnings).
+
+
+SpectralTimbreExtractor - src/analysis/spectral_timbre.rs
+OnsetClassifier - src/analysis/onset_classifier.rs
+StructuralSegmenter - src/analysis/structural_segmenter.rs
+AudioSimilarityMatcher - src/analysis/audio_similarity.rs
+MultiStageWaveshaper - src/distortion/multi_stage_waveshaper.rs
+AdaptiveDistortion - src/distortion/adaptive_distortion.rs
+ChebyshevWaveshaper - src/distortion/chebyshev_waveshaper.rs
+DynamicWaveshaper - src/distortion/dynamic_waveshaper.rs
+
+DigitalArtifactDegrader - src/distortion/digital_artifacts.rs
+StutterRepeatEngine - src/effects/stutter_repeat.rs
+GlitchSliceDelay - src/effects/glitch_delay.rs
+TapeVinylStop - src/effects/tape_vinyl_stop.rs
+LiveLoopLooper - src/effects/live_loop_capture.rs
+AmbisonicsCodec - src/spatial/ambisonics.rs
+ObjectSpatialPanner - src/spatial/object_panner.rs
+RoomSimulator - src/spatial/room_simulator.rs
+SpectralBlur - src/spectral/spectral_blur.rs
+SpectralGateExpander - src/spectral/spectral_gate_expander.rs
+SpectralCompressor - src/spectral/spectral_compressor.rs
+HpssSeparator - src/spectral/hpss.rs
+SpectralDelay - src/spectral/spectral_delay.rs
+SpectralNoiseReducer - src/spectral/spectral_noise_reducer.rs
+PhaseVocoderEngine - src/spectral/phase_vocoder.rs
+TransientSplitter - src/dynamics/transient_splitter.rs
+
+MultibandTransientDesigner - src/dynamics/multiband_transient_designer.rs
+AdaptiveSidechainDucker - src/dynamics/adaptive_sidechain_ducker.rs
+AutoGainStager - src/dynamics/auto_gain_stager.rs
+ModulationMatrix - src/modulation/mod_matrix.rs
+DopplerMotionProcessor - src/spatial/doppler_motion.rs
+EarlyReflectionGenerator - src/spatial/early_reflections.rs
+AsyncGranularCloud - src/granular/async_granular_cloud.rs
+PsolaProcessor - src/granular/psola.rs
+
+ModalResonatorBank - src/synthesis/physical/modal_resonator_bank.rs
+WaveguideExcitationBlocks - src/synthesis/physical/waveguide_blocks.rs
+StereoCorrelationMeter - src/synthesis/metering/stereo_correlation.rs
+GraphLatencyCompensator - src/audio/graph/pdc_graph_walker.rs
+TrueIspProtector - src/dynamics/true_isp_protector.rs
+ChordKeyEstimator - src/analysis/chord_key_estimator.rs
+BeatDownbeatTracker - src/analysis/beat_downbeat_tracker.rs
+PredominantMelodyTracker - src/analysis/predominant_melody.rs
+KalmanAudioFilter - src/synthesis/Fringe/kalman_filter.rs
+BilateralAudioFilter - src/synthesis/Fringe/bilateral_filter.rs
+ParticleAudioFilter - src/synthesis/Fringe/particle_filter.rs
+SavitzkyGolayFilter - src/synthesis/Fringe/savitzky_golay.rs
+SobelScharrFilter - src/synthesis/Fringe/sobel_scharr.rs
+UniqueDspRig - src/synthesis/Fringe/unique_dsp_rig.rs
+LowPassGate - src/synthesis/filters/low_pass_gate.rs
+ScannedWavetableOscillator - src/synthesis/oscillators/scanned_wavetable_osc.rs
+ChaoticFdn - src/synthesis/effects/chaotic_fdn.rs
+NonlinearModalBank - src/synthesis/physical/nonlinear_modal_bank.rs
+SergeWaveMultiplier - src/distortion/serge_wave_multiplier.rs
+DispersionNetwork - src/synthesis/effects/dispersion_network.rs
+CellularAutomataProcessor - src/synthesis/modulators/cellular_automata.rs
+AdaptiveCoeffFilter - src/synthesis/filters/adaptive_coeff_filter.rs
+HarmonicGrainResonator - src/synthesis/Fringe/harmonic_grain_resonator.rs
+FormantSpectralReverb - src/synthesis/Fringe/formant_spectral_reverb.rs
+SubHarmonicSaturator - src/synthesis/Fringe/sub_harmonic_saturator.rs
+SympatheticStringNetwork - src/synthesis/Fringe/sympathetic_string_network.rs

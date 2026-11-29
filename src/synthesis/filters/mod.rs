@@ -92,3 +92,5 @@ impl Processor for FilterModule {
         }
     }
 }
+pub mod low_pass_gate;
+pub mod adaptive_coeff_filter;
