@@ -1,0 +1,303 @@
+D:.
+│   lib.rs
+│
+├───analysis
+│       audio_similarity.rs
+│       beat_downbeat_tracker.rs
+│       chord_key_estimator.rs
+│       mod.rs
+│       onset_classifier.rs
+│       predominant_melody.rs
+│       spectral_timbre.rs
+│       structural_segmenter.rs
+│
+├───audio
+│   │   aiff.rs
+│   │   edit.rs
+│   │   mod.rs
+│   │   wav.rs
+│   │
+│   └───graph
+│           mod.rs
+│           pdc_graph_walker.rs
+│
+├───common
+│   │   cache_pad.rs
+│   │   mod.rs
+│   │   spsc_queue.rs
+│   │
+│   └───integration
+│           buffer.rs
+│           dasp.rs
+│           iterator.rs
+│           mod.rs
+│
+├───core
+│       mod.rs
+│       simd_processor.rs
+│
+├───distortion
+│       adaptive_distortion.rs
+│       chebyshev_waveshaper.rs
+│       digital_artifacts.rs
+│       dynamic_waveshaper.rs
+│       mod.rs
+│       multi_stage_waveshaper.rs
+│       serge_wave_multiplier.rs
+│
+├───dynamics
+│       adaptive_sidechain_ducker.rs
+│       auto_gain_stager.rs
+│       mod.rs
+│       multiband_transient_designer.rs
+│       transient_splitter.rs
+│       true_isp_protector.rs
+│
+├───effects
+│       glitch_delay.rs
+│       live_loop_capture.rs
+│       mod.rs
+│       stutter_repeat.rs
+│       tape_vinyl_stop.rs
+│
+├───granular
+│       async_granular_cloud.rs
+│       mod.rs
+│       psola.rs
+│
+├───memory
+│       frame_guard.rs
+│       frame_pool.rs
+│       mod.rs
+│
+├───modulation
+│       mod.rs
+│       mod_matrix.rs
+│
+├───spatial
+│       ambisonics.rs
+│       doppler_motion.rs
+│       early_reflections.rs
+│       mod.rs
+│       object_panner.rs
+│       room_simulator.rs
+│
+├───spectral
+│       hpss.rs
+│       mod.rs
+│       phase_vocoder.rs
+│       spectral_blur.rs
+│       spectral_compressor.rs
+│       spectral_delay.rs
+│       spectral_gate_expander.rs
+│       spectral_noise_reducer.rs
+│
+└───synthesis
+    │   math_utils.rs
+    │   mod.rs
+    │
+    ├───compressors
+    │       drum_compressor.rs
+    │       expander.rs
+    │       gate_expander.rs
+    │       lookahead_limiter.rs
+    │       mod.rs
+    │       multiband_compressor.rs
+    │       parallel_compressor.rs
+    │       peak_limiter.rs
+    │       sidechain_compressor.rs
+    │       sidechain_detector.rs
+    │       sidechain_gate.rs
+    │       ssl_glue_compressor.rs
+    │       upward_compressor.rs
+    │       vocal_compressor.rs
+    │
+    ├───effects
+    │   │   advanced_fdn.rs
+    │   │   asymmetric_waveshaper.rs
+    │   │   auto_pan.rs
+    │   │   binaural_panner.rs
+    │   │   bitcrusher.rs
+    │   │   chaotic_fdn.rs
+    │   │   chorus.rs
+    │   │   chorus_flanger.rs
+    │   │   clipper.rs
+    │   │   delay.rs
+    │   │   diffusion_network.rs
+    │   │   diode_clipper.rs
+    │   │   dispersion_network.rs
+    │   │   formant_shifter.rs
+    │   │   freeze_delay.rs
+    │   │   frequency_shifter.rs
+    │   │   granular_delay.rs
+    │   │   haas_spatializer.rs
+    │   │   mod.rs
+    │   │   multitap_delay.rs
+    │   │   oversampler.rs
+    │   │   phase_shifter.rs
+    │   │   pitch_shifter.rs
+    │   │   plate_reverb.rs
+    │   │   reverb_fdn.rs
+    │   │   reverse_delay.rs
+    │   │   ring_modulator.rs
+    │   │   rotary_speaker.rs
+    │   │   saturation.rs
+    │   │   schroeder_reverb.rs
+    │   │   spectral_envelope.rs
+    │   │   spectral_freeze.rs
+    │   │   spring_reverb.rs
+    │   │   stereo_imager.rs
+    │   │   stereo_width.rs
+    │   │   stft_engine.rs
+    │   │   tape_delay.rs
+    │   │   tape_saturator.rs
+    │   │   time_stretcher.rs
+    │   │   transient_tape_drift.rs
+    │   │   tremolo.rs
+    │   │   tube_saturator.rs
+    │   │   vibrato.rs
+    │   │   vocoder.rs
+    │   │   wavefolder.rs
+    │   │
+    │   ├───convolution
+    │   │       convolver.rs
+    │   │       direct.rs
+    │   │       error.rs
+    │   │       hybrid.rs
+    │   │       ir.rs
+    │   │       mod.rs
+    │   │       partitioned.rs
+    │   │       stereo.rs
+    │   │       true_stereo.rs
+    │   │       util.rs
+    │   │
+    │   └───mid_side
+    │           codec.rs
+    │           compressor.rs
+    │           mod.rs
+    │           processor.rs
+    │
+    ├───envelopes
+    │       ar_envelope.rs
+    │       dahdsr_adsr.rs
+    │       envelope_follower.rs
+    │       loopable.rs
+    │       mod.rs
+    │       random_envelope.rs
+    │       transient_shaper.rs
+    │
+    ├───filters
+    │       adaptive_coeff_filter.rs
+    │       allpass.rs
+    │       biquad.rs
+    │       biquad_bank.rs
+    │       comb.rs
+    │       constant_q_graphic_eq.rs
+    │       dc_blocker.rs
+    │       diode_ladder.rs
+    │       dynamic_adaptive_filter.rs
+    │       dynamic_eq.rs
+    │       filter_bank.rs
+    │       fir.rs
+    │       formant.rs
+    │       ladder_filter.rs
+    │       ladder_filter_impl.rs
+    │       linkwitz_riley.rs
+    │       low_pass_gate.rs
+    │       mod.rs
+    │       moog_ladder.rs
+    │       morphing_svf_bank.rs
+    │       one_pole.rs
+    │       parametric_eq.rs
+    │       sallen_key.rs
+    │       shelf.rs
+    │       state_variable.rs
+    │
+    ├───Fringe
+    │       bilateral_filter.rs
+    │       formant_spectral_reverb.rs
+    │       fringe_filters_reference.md
+    │       harmonic_grain_resonator.rs
+    │       kalman_filter.rs
+    │       mod.rs
+    │       particle_filter.rs
+    │       savitzky_golay.rs
+    │       sobel_scharr.rs
+    │       sub_harmonic_saturator.rs
+    │       sympathetic_string_network.rs
+    │       unconventional_filters.md
+    │       unique_dsp_rig.rs
+    │
+    ├───metering
+    │       lufs_meter.rs
+    │       mod.rs
+    │       peak_meter.rs
+    │       rms_meter.rs
+    │       stereo_correlation.rs
+    │       true_peak_meter.rs
+    │       vu_meter.rs
+    │
+    ├───modulators
+    │       audio_rate.rs
+    │       cellular_automata.rs
+    │       chaos.rs
+    │       lfo.rs
+    │       mod.rs
+    │       morphing_lfo.rs
+    │       sample_and_hold.rs
+    │       step_sequencer.rs
+    │       xy_pad.rs
+    │
+    ├───oscillators
+    │       advanced_fm.rs
+    │       fm_operator.rs
+    │       formant_wavefolder.rs
+    │       granular.rs
+    │       granular_cloud.rs
+    │       karplus_strong.rs
+    │       mod.rs
+    │       noise.rs
+    │       phase_distortion.rs
+    │       physical_modeling.rs
+    │       polyblep.rs
+    │       scanned_synth.rs
+    │       scanned_wavetable_osc.rs
+    │       sine_bank.rs
+    │       sub_harmonic_lattice.rs
+    │       supersaw.rs
+    │       vector.rs
+    │       vector_morph.rs
+    │       waveguide_modal.rs
+    │       wavetable.rs
+    │
+    ├───physical
+    │       mod.rs
+    │       modal_resonator_bank.rs
+    │       nonlinear_modal_bank.rs
+    │       sympathetic_waveguide.rs
+    │       waveguide_blocks.rs
+    │
+    ├───spectral
+    │       additive.rs
+    │       analysis.rs
+    │       edsm_voice.rs
+    │       fft.rs
+    │       mod.rs
+    │       morph.rs
+    │       onset_detector.rs
+    │       partial_bank.rs
+    │       pitch_detector.rs
+    │       spectrum.rs
+    │
+    └───utils
+            anti_aliasing.rs
+            bezier.rs
+            chain.rs
+            gain_staging.rs
+            graph.rs
+            hermite_interpolator.rs
+            mod.rs
+            parameter_smoother.rs
+            rand_utils.rs
+            resampler.rs
+            stereo.rs

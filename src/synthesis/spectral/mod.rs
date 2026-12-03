@@ -8,6 +8,7 @@
 pub mod additive;
 pub mod analysis;
 pub mod fft;
+pub mod fft_f64;
 pub mod morph;
 pub mod onset_detector;
 pub mod pitch_detector;
@@ -17,6 +18,7 @@ pub mod spectrum;
 pub use additive::AdditiveOscillator;
 pub use analysis::SpectralAnalyser;
 pub use fft::{Complex, Fft};
+pub use fft_f64::{Complex64, Fft64, StftAnalyzer64, WindowType, make_window_f64};
 pub use morph::SpectrumMorph;
 pub use onset_detector::{OnsetDetector, OnsetEvent, OnsetMethod};
 pub use partial_bank::{

@@ -198,9 +198,18 @@ impl DiodeClipper {
     }
 
     /// Solve `v + c * (exp(v / v_tp) - 1) - c * (exp(-v / v_tn) - 1) = v_in`
-    /// using a bounded 6-iteration Newton-Raphson solver with zero overflow risk.
+    /// using a bounded Newton-Raphson solver with zero overflow risk.
+    ///
+    /// `STEPS` is the iteration count. The audio path uses six; fewer steps are measured in
+    /// `fewer_steps_change_the_output` and none of them is free.
     #[inline(always)]
-    fn solve_shockley(v_in: f32, v_t: f64, c: f64, n_pos: f64, n_neg: f64) -> f32 {
+    fn solve_shockley_steps<const STEPS: usize>(
+        v_in: f32,
+        v_t: f64,
+        c: f64,
+        n_pos: f64,
+        n_neg: f64,
+    ) -> f32 {
         let vin = (v_in as f64).clamp(-1e4, 1e4);
         if vin == 0.0 {
             return 0.0;
@@ -215,7 +224,7 @@ impl DiodeClipper {
         let u_cap = abs_vin.min(v_tf * (1.0 + abs_vin / c).ln());
         let mut v = u_cap;
 
-        for _ in 0..6 {
+        for _ in 0..STEPS {
             let e_f = (v / v_tf).exp();
             let e_r = (-v / v_tr).exp();
             let g = v + c * (e_f - 1.0) - c * (e_r - 1.0) - abs_vin;
@@ -224,6 +233,12 @@ impl DiodeClipper {
         }
 
         (sign * v) as f32
+    }
+
+    /// Six Newton steps, the count the audio path uses.
+    #[inline(always)]
+    fn solve_shockley(v_in: f32, v_t: f64, c: f64, n_pos: f64, n_neg: f64) -> f32 {
+        Self::solve_shockley_steps::<6>(v_in, v_t, c, n_pos, n_neg)
     }
 
     /// Process one audio sample.
@@ -311,6 +326,85 @@ mod tests {
             }
         }
     }
+
+    /// Newton step counts, compared against the six the solver was written with.
+    fn step_differences(input: f32, v_t: f64, c: f64, n_pos: f64, n_neg: f64) -> (f32, f32, f32) {
+        let six = DiodeClipper::solve_shockley_steps::<6>(input, v_t, c, n_pos, n_neg);
+        let five = DiodeClipper::solve_shockley_steps::<5>(input, v_t, c, n_pos, n_neg);
+        let four = DiodeClipper::solve_shockley_steps::<4>(input, v_t, c, n_pos, n_neg);
+        let three = DiodeClipper::solve_shockley_steps::<3>(input, v_t, c, n_pos, n_neg);
+        ((five - six).abs(), (four - six).abs(), (three - six).abs())
+    }
+
+    /// What dropping Newton steps costs, over every diode, every diode count, and inputs from
+    /// silence to far past full scale.
+    ///
+    /// Measured on this code: five steps differ from six by one unit in the last place of an f32
+    /// (about 4.8e-7 on a value of 6), four by 4.3e-4, three by 2.1e-2. The audio path therefore
+    /// keeps six steps; the two saved iterations are not free.
+    #[test]
+    fn fewer_steps_change_the_output() {
+        let counts = [(1.0f64, 1.0f64), (2.0, 1.0), (0.5, 4.0), (4.0, 0.5)];
+        let diodes = [
+            DiodeType::Silicon,
+            DiodeType::Germanium,
+            DiodeType::Led,
+            DiodeType::Schottky,
+        ];
+
+        let (mut worst_five, mut worst_four, mut worst_three) = (0.0f32, 0.0f32, 0.0f32);
+        let mut worst_at = 0.0f32;
+
+        let mut check = |input: f32, v_t: f64, c: f64, n_pos: f64, n_neg: f64| {
+            let (five, four, three) = step_differences(input, v_t, c, n_pos, n_neg);
+            if five > worst_five {
+                worst_five = five;
+                worst_at = input;
+            }
+            worst_four = worst_four.max(four);
+            worst_three = worst_three.max(three);
+        };
+
+        for diode in diodes {
+            let (v_t, c, _) = diode.params();
+            for (n_pos, n_neg) in counts {
+                // Silence up to a signal far past full scale: 1e-12 to 1e4.
+                for step in 0..=1_200 {
+                    let level = 10.0f32.powf(-12.0 + step as f32 * (16.0 / 1_200.0));
+                    check(level, v_t, c, n_pos, n_neg);
+                    check(-level, v_t, c, n_pos, n_neg);
+                }
+                // Dense pass across the knee, where the diodes bend hardest.
+                for step in 0..=12_000 {
+                    let level = step as f32 * 0.001;
+                    check(level, v_t, c, n_pos, n_neg);
+                    check(-level, v_t, c, n_pos, n_neg);
+                }
+            }
+        }
+
+        println!(
+            "against six steps: five differs by {:e}, four by {:e}, three by {:e} (worst at five-steps input {worst_at})",
+            worst_five, worst_four, worst_three
+        );
+        let one_ulp_at_6 = f32::EPSILON * 8.0;
+        assert!(
+            worst_five <= one_ulp_at_6,
+            "five steps land {:e} away from six at input {worst_at}, more than one f32 step",
+            worst_five
+        );
+        assert!(
+            worst_four > 1e-5,
+            "four steps now match six to {:e}, so this test no longer proves anything",
+            worst_four
+        );
+        assert!(
+            worst_three > 1e-2,
+            "three steps now match six to {:e}, so this test no longer proves anything",
+            worst_three
+        );
+    }
+
 
     #[test]
     fn germanium_clips_earlier_than_silicon_and_led() {
